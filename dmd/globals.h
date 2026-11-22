@@ -449,6 +449,9 @@ struct Global
 
 extern Global global;
 
+// -funwind-errors (standalone so Param/Global keep their plugin-visible layout)
+extern "C" bool ldc_unwindErrors;
+
 // Because int64_t and friends may be any integral type of the correct size,
 // we have to explicitly ask for the correct integer type to get the correct
 // mangling with dmd. The #if logic here should match the mangling of

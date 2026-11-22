@@ -656,3 +656,9 @@ alias uinteger_t = ulong;
 
 /// Collection of global state
 extern (C++) __gshared Global global;
+
+/// -funwind-errors: run cleanups when an Error unwinds through nothrow code.
+/// A standalone global rather than a Param field, so Param/Global keep the
+/// layout that compiler plugins (e.g. ldclint) were built against.
+/// Defined in driver/cl_options.cpp.
+extern (C) extern __gshared bool ldc_unwindErrors;

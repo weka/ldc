@@ -1463,7 +1463,11 @@ else
          */
         AggregateDeclaration ad = ctor.isMemberDecl();
         if (!ctor.fbody || !ad || !ad.fieldDtor ||
-            global.params.dtorFields == FeatureState.disabled || !global.params.useExceptions || ctor.type.toTypeFunction.isnothrow)
+            global.params.dtorFields == FeatureState.disabled || !global.params.useExceptions ||
+            // -funwind-errors adds Error cleanup to a nothrow ctor only when the
+            // field destructors are nothrow too, else the ctor itself could throw.
+            (ctor.type.toTypeFunction.isnothrow &&
+             (!ldc_unwindErrors || !ad.fieldDtor.type.toTypeFunction.isnothrow)))
             return visit(cast(FuncDeclaration)ctor);
 
         /* Generate:
@@ -1476,11 +1480,15 @@ else
         auto sexp = new ExpStatement(ctor.loc, ce);
         auto ss = new ScopeStatement(ctor.loc, sexp, ctor.loc);
 
+        // A nothrow ctor only gets here under -funwind-errors: its field
+        // destruction runs on Errors only, so don't hold it to the ctor's attributes.
+        if (ctor.type.toTypeFunction.isnothrow)
+            ce.ignoreAttributes = true;
         // @@@DEPRECATED_2.106@@@
         // Allow negligible attribute violations to allow for a smooth
         // transition. Remove this after the usual deprecation period
         // after 2.106.
-        if (global.params.dtorFields == FeatureState.default_)
+        else if (global.params.dtorFields == FeatureState.default_)
         {
             auto ctf = cast(TypeFunction) ctor.type;
             auto dtf = cast(TypeFunction) ad.fieldDtor.type;
@@ -1519,10 +1527,13 @@ else
              */
             Identifier id = Identifier.generateId("__o");
             auto ts = new ThrowStatement(ctor.loc, new IdentifierExp(ctor.loc, id));
+            // -funwind-errors: destroy the fields on Errors too, rethrowing them as-is
+            ts.internalThrow = ldc_unwindErrors;
             auto handler = new CompoundStatement(ctor.loc, ss, ts);
 
             auto catches = new Catches();
-            auto ctch = new Catch(ctor.loc, getException(), id, handler);
+            auto ctch = new Catch(ctor.loc, ldc_unwindErrors ? getThrowable() : getException(), id, handler);
+            ctch.internalCatch = ldc_unwindErrors;
             catches.push(ctch);
 
             ctor.fbody = new TryCatchStatement(ctor.loc, ctor.fbody, catches);
