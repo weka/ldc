@@ -46,10 +46,10 @@ jobs:
 #              -DBUILD_LTO_LIBS=ON
 #              -DD_COMPILER_FLAGS="-O -flto=full -defaultlib=phobos2-ldc-lto,druntime-ldc-lto -L-exported_symbol '-L__*' -L-w"
 #              -DEXTRA_CXXFLAGS=-flto=full
-            with_pgo: true
+            with_pgo: false  # bootstrap LDC segfaults in PGOInstrumentationUse on macos-15-intel (fixed the same way in weka15)
 
           - job_name: macOS arm64
-            os: macos-14
+            os: macos-15  # GitHub retired the macos-14 runner
             arch: arm64
             bootstrap_cmake_flags: >-
               -DBUILD_LTO_LIBS=ON
