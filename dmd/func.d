@@ -170,6 +170,8 @@ private struct FUNCFLAG
     bool computedEscapingSiblings; /// `hasEscapingSiblings` has been computed
     bool dllImport;          /// __declspec(dllimport)
     bool dllExport;          /// __declspec(dllexport)
+    bool speculativeLiteral; /// `skipCodegen` because this function literal instance was only instantiated
+                             /// in a speculative context (typeof, __traits(compiles)) so far
 }
 
 /***********************************************************

@@ -3746,6 +3746,8 @@ public:
     bool dllImport(bool v);
     bool dllExport() const;
     bool dllExport(bool v);
+    bool speculativeLiteral() const;
+    bool speculativeLiteral(bool v);
 private:
     uint32_t bitFields;
 public:
