@@ -2,8 +2,14 @@
 
 name: Main
 on:
-  - pull_request
-  - push
+  pull_request:
+  push:
+  # Weekly canary: GitHub runner images drift (retired runners, package updates reinstalling /usr/bin/ld, host
+  # LDC builds crashing on new macOS), which otherwise surfaces only when a release is urgently needed.
+  # Scheduled runs only fire from the repository's default branch.
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
