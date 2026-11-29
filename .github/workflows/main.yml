@@ -47,7 +47,7 @@ jobs:
             with_pgo: false
 
           - job_name: macOS arm64
-            os: macos-14
+            os: macos-15
             arch: arm64
             bootstrap_cmake_flags: >-
               -DBUILD_LTO_LIBS=ON
