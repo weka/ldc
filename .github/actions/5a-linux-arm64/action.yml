@@ -16,9 +16,10 @@ runs:
         set -eux
         cd ..
 
-        # keep using our own lld as a linker
+        # keep using our own lld as a linker (the cross-support packages may have reinstalled GNU ld as /usr/bin/ld)
         sudo rm /usr/bin/aarch64-linux-gnu-ld
-        sudo ln -sf /usr/bin/ld /usr
+        sudo ln -sf "$PWD/llvm/bin/ld.lld" /usr/bin/ld
+        ld --version
 
         arch='aarch64'
         triple="$arch-linux-gnu"
