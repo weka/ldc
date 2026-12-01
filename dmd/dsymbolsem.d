@@ -4527,6 +4527,32 @@ private bool isDRuntimeHook(Identifier id)
         id == Id._d_arrayappendcTX;
 }
 
+/***************************************
+ * A function literal instance first instantiated in a speculative context is now needed for real:
+ * generate code for it, and make the enclosing functions' variables it references closure variables
+ * as `checkNestedReference` would have done had it not been speculative.
+ * Params:
+ *      ti = the reused template instance
+ */
+private void unspeculateLiteral(TemplateInstance ti)
+{
+    if (!ti.members || ti.members.length != 1)
+        return;
+    auto fld = (*ti.members)[0].isFuncLiteralDeclaration();
+    if (!fld || !fld.speculativeLiteral)
+        return;
+    fld.speculativeLiteral = false;
+    fld.skipCodegen = false;
+    foreach (v; fld.outerVars)
+    {
+        if (auto fdv = v.toParent2().isFuncDeclaration())
+        {
+            if (!fdv.closureVars.contains(v))
+                fdv.closureVars.push(v);
+        }
+    }
+}
+
 void templateInstanceSemantic(TemplateInstance tempinst, Scope* sc, ArgumentList argumentList)
 {
     //printf("[%s] TemplateInstance.dsymbolSemantic('%s', this=%p, gag = %d, sc = %p)\n", tempinst.loc.toChars(), tempinst.toChars(), tempinst, global.gag, sc);
@@ -4679,6 +4705,10 @@ void templateInstanceSemantic(TemplateInstance tempinst, Scope* sc, ArgumentList
         // use the number of errors that happened last time.
         global.errors += tempinst.errors;
         global.gaggedErrors += tempinst.errors;
+
+        // If the first instantiation was speculative, but this is not:
+        if (!sc.isFromSpeculativeSemanticContext())
+            unspeculateLiteral(tempinst.inst);
 
         // If the first instantiation was gagged, but this is not:
         if (tempinst.inst.gagged)
@@ -4844,6 +4874,21 @@ void templateInstanceSemantic(TemplateInstance tempinst, Scope* sc, ArgumentList
 
     // Copy the syntax trees from the TemplateDeclaration
     tempinst.members = Dsymbol.arraySyntaxCopy(tempdecl.members);
+
+    /* A function literal instantiated in a speculative context (e.g. only to get its type inside
+     * typeof) is never called, so generate no code for it; as with function literals inside
+     * __traits(compiles), the enclosing functions' variables it references then don't become closure
+     * variables, so they don't have to live in a nested frame (see `checkNestedReference`).
+     * A later non-speculative instantiation reuses this instance and undoes it (see `unspeculateLiteral`).
+     */
+    if (tempdecl.literal && sc.isFromSpeculativeSemanticContext() && tempinst.members.length == 1)
+    {
+        if (auto fld = (*tempinst.members)[0].isFuncLiteralDeclaration())
+        {
+            fld.skipCodegen = true;
+            fld.speculativeLiteral = true;
+        }
+    }
 
     // resolve TemplateThisParameter
     for (size_t i = 0; i < tempdecl.parameters.length; i++)

@@ -706,6 +706,8 @@ public:
     bool dllImport(bool v);
     bool dllExport() const;
     bool dllExport(bool v);
+    bool speculativeLiteral() const;
+    bool speculativeLiteral(bool v);
 
     // Data for a function declaration that is needed for the Objective-C
     // integration.
