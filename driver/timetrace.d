@@ -104,7 +104,7 @@ void writeTimeTraceProfile(const(char)* filename_cstr)
     }
     else if (!File.write(filename, buf[]))
     {
-        error(Loc.initial, "Error writing --ftime-trace profile: could not open '%*.s'", cast(int) filename.length, filename.ptr);
+        error(Loc.initial, "Error writing --ftime-trace profile: could not open '%.*s'", cast(int) filename.length, filename.ptr);
         fatal();
     }
 }
