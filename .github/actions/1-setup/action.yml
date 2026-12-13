@@ -121,7 +121,11 @@ runs:
       run: |
         set -euxo pipefail
         python3 --version
-        if [[ '${{ runner.os }}' == 'macOS' ]]; then
+        if [[ '${{ runner.os }}' == 'macOS' && '${{ runner.arch }}' == 'X64' ]]; then
+          # Homebrew has no Intel bottles left: `brew install lit` builds python@3.15 from source,
+          # then fails to link it over the runner's own Python 3.15.
+          python3 -m pip install --user --break-system-packages lit
+        elif [[ '${{ runner.os }}' == 'macOS' ]]; then
           brew install lit
         else
           python3 -m pip install --user lit
