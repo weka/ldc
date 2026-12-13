@@ -104,6 +104,8 @@ public Expression ctfeInterpret(Expression e)
     {
         import driver.timetrace, std.format, std.conv;
         auto timeScope = TimeTraceScope(text("CTFE start: ", e.toChars()), e.toChars().to!string, e.loc);
+        import dmd.ctfecoverage : recordCtfeLine;
+        recordCtfeLine(e.loc);
     }
 
     Expression result = interpret(e, null);
@@ -474,6 +476,8 @@ private Expression interpretFunction(UnionExp* pue, FuncDeclaration fd, InterSta
                             return strbuf.extractSlice();
                         };
         auto timeScope = TimeTraceScopeDelayedDetail(text("CTFE func: ", fd.toChars()), dlg, fd.loc);
+        import dmd.ctfecoverage : recordCtfeLine;
+        recordCtfeLine(fd.loc);
     }
 
     void fdError(const(char)* msg)

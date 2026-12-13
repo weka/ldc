@@ -474,6 +474,11 @@ cl::opt<std::string>
              cl::desc("Write module dependencies in Makefile compatible format "
                       "to <filename>/stdout (only imports)"));
 
+cl::opt<std::string>
+    ctfeCoverage("ctfe-coverage", cl::ZeroOrMore, cl::value_desc("filename"),
+                 cl::desc("Write to <filename> the source lines the compile "
+                          "interpreted at compile time (CTFE)"));
+
 cl::opt<bool> m32bits("m32", cl::desc("32 bit target"), cl::ZeroOrMore);
 
 cl::opt<bool> m64bits("m64", cl::desc("64 bit target"), cl::ZeroOrMore);
