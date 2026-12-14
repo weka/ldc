@@ -14,6 +14,7 @@ import core.stdc.string : strcmp, strlen;
 
 import dmd.common.outbuffer;
 import dmd.location;
+import dmd.root.rmem : Mem;
 import dmd.utils : writeFile;
 
 private struct Entry
@@ -59,7 +60,7 @@ void emitCtfeCoverage()
     if (!outputFile)
         return;
 
-    auto entries = cast(Entry*) calloc(count + 1, Entry.sizeof);
+    auto entries = cast(Entry*) Mem.check(calloc(count + 1, Entry.sizeof));
     size_t n = 0;
     foreach (ref e; table[0 .. capacity])
     {
@@ -98,7 +99,7 @@ extern (C) int compareEntries(const void* a, const void* b) nothrow @nogc
 Entry* slot(Entry* t, size_t cap, const(char)* file, uint line) nothrow @nogc
 {
     size_t h = (cast(size_t) file ^ line) * cast(size_t) 0x9E3779B97F4A7C15UL;
-    size_t i = (h ^ (h >> 32)) & (cap - 1);
+    size_t i = (h ^ (h >> (size_t.sizeof * 4))) & (cap - 1);
     while (t[i].file && (t[i].file != file || t[i].line != line))
         i = (i + 1) & (cap - 1);
     return &t[i];
@@ -107,7 +108,7 @@ Entry* slot(Entry* t, size_t cap, const(char)* file, uint line) nothrow @nogc
 void grow() nothrow @nogc
 {
     const newCap = capacity ? 2 * capacity : 1024;
-    auto newTable = cast(Entry*) calloc(newCap, Entry.sizeof);
+    auto newTable = cast(Entry*) Mem.check(calloc(newCap, Entry.sizeof));
     foreach (ref e; table[0 .. capacity])
     {
         if (e.file)
