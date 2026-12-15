@@ -1453,6 +1453,17 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
 
         Expression e = interpretStatement(s._body, istate);
 
+        version (IN_LLVM)
+        {
+            // The -funwind-errors body wrapper only rethrows; propagating the exception as thrown keeps
+            // its type and location in an uncaught-exception error.
+            if (e && e.isThrownExceptionExp() && ldc_unwindErrors && isRethrowOnly(s))
+            {
+                result = e;
+                return;
+            }
+        }
+
         // An exception was thrown
         if (e && e.isThrownExceptionExp())
         {
@@ -7807,4 +7818,26 @@ private void removeHookTraceImpl(ref CallExp ce, ref FuncDeclaration fd)
 
     if (global.params.v.verbose)
         message("strip     %s =>\n          %s", oldCE.toChars(), ce.toChars());
+}
+
+version (IN_LLVM)
+{
+// A try/catch is rethrow-only when its one catch is internal and does nothing but rethrow the caught
+// object, as the -funwind-errors body wrapper does.
+private bool isRethrowOnly(TryCatchStatement s)
+{
+    if (s.catches.length != 1)
+        return false;
+    Catch ca = (*s.catches)[0];
+    if (!ca.internalCatch || ca.var is null)
+        return false;
+    Statement handler = ca.handler;
+    while (handler !is null && handler.isScopeStatement() !is null)
+        handler = handler.isScopeStatement().statement;
+    ThrowStatement ts = handler !is null ? handler.isThrowStatement() : null;
+    if (ts is null || !ts.internalThrow)
+        return false;
+    VarExp ve = ts.exp.isVarExp();
+    return ve !is null && ve.var == ca.var;
+}
 }

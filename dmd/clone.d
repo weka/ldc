@@ -1241,6 +1241,16 @@ FuncDeclaration buildPostBlit(StructDeclaration sd, Scope* sc)
 
     const hasUserDefinedPosblit = sd.postblits.length && !sd.postblits[0].isDisabled ? true : false;
 
+    // -funwind-errors destroys the already-copied fields when a nothrow postblit raises an Error;
+    // `@compute` code cannot hold the try/catch this needs.
+    version (IN_LLVM)
+    {
+        import dmd.semantic3 : isComputeModule;
+        const unwindErrors = ldc_unwindErrors && ClassDeclaration.throwable && !isComputeModule(sd.getModule());
+    }
+    else
+        enum unwindErrors = false;
+
     // by default, the storage class of the created postblit
     StorageClass stc = STC.safe | STC.nothrow_ | STC.pure_ | STC.nogc;
     Loc declLoc = sd.postblits.length ? sd.postblits[0].loc : sd.loc;
@@ -1275,7 +1285,7 @@ FuncDeclaration buildPostBlit(StructDeclaration sd, Scope* sc)
         // block to destroy any prior successfully postblitted fields should
         // this field's postblit fail.
         // Don't generate it for betterC code since it cannot throw exceptions.
-        if (fieldsToDestroy.length > 0 && (!(cast(TypeFunction)sdv.postblit.type).isnothrow || ldc_unwindErrors) && global.params.useExceptions)
+        if (fieldsToDestroy.length > 0 && (!(cast(TypeFunction)sdv.postblit.type).isnothrow || unwindErrors) && global.params.useExceptions)
         {
              // create a list of destructors that need to be called
             Expression[] dtorCalls;

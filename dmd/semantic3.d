@@ -1228,8 +1228,12 @@ else
                             }
 
                             // -funwind-errors keeps the finally so an Error unwinding through sbody destroys the parameter.
-                            if (sbody.blockExit(funcdecl, f.isnothrow ? global.errorSink : null) == BE.fallthru &&
-                                !(ldc_unwindErrors && global.params.useExceptions))
+                            version (IN_LLVM)
+                                const keepFinally = ldc_unwindErrors && global.params.useExceptions && ClassDeclaration.throwable;
+                            else
+                                enum keepFinally = false;
+
+                            if (sbody.blockExit(funcdecl, f.isnothrow ? global.errorSink : null) == BE.fallthru && !keepFinally)
                                 sbody = new CompoundStatement(Loc.initial, sbody, s);
                             else
                                 sbody = new TryFinallyStatement(Loc.initial, sbody, s);
@@ -1238,25 +1242,6 @@ else
                 }
                 // from this point on all possible 'throwers' are checked
                 funcdecl.nothrowInprocess = false;
-
-                // -funwind-errors: an internal catch of Throwable around a body with cleanups makes the
-                // backend emit `invoke` for its nothrow calls, so an Error they raise runs the cleanups.
-                if (ldc_unwindErrors && global.params.useExceptions && ClassDeclaration.throwable &&
-                    hasComputeAttr(funcdecl.getModule()) == 0 && hasCleanup(sbody))
-                {
-                    Identifier id = Identifier.generateId("__o");
-                    auto ts = new ThrowStatement(funcdecl.loc, new IdentifierExp(funcdecl.loc, id));
-                    ts.internalThrow = true;
-
-                    auto catches = new Catches();
-                    auto ctch = new Catch(funcdecl.loc, getThrowable(), id, ts);
-                    ctch.internalCatch = true;
-                    catches.push(ctch);
-
-                    sbody = new PeelStatement(sbody); // don't redo semantic()
-                    sbody = new TryCatchStatement(funcdecl.loc, sbody, catches);
-                    sbody = sbody.statementSemantic(sc2);
-                }
 
                 if (funcdecl.isSynchronized())
                 {
@@ -1293,6 +1278,45 @@ else
                         .error(funcdecl.loc, "%s `%s` synchronized function `%s` must be a member of a class", funcdecl.kind, funcdecl.toPrettyChars, funcdecl.toChars());
                     }
                 }
+
+version (IN_LLVM)
+{
+                // -funwind-errors: an internal catch of Throwable around a body with cleanups makes the
+                // backend emit `invoke` for its nothrow calls, so an Error they raise runs the cleanups.
+                // A constructor's catch also destroys the fields, once its attributes are known.
+                if (ldc_unwindErrors && global.params.useExceptions && ClassDeclaration.throwable &&
+                    funcdecl.type.ty != Terror && !isComputeModule(funcdecl.getModule()))
+                {
+                    Statement fieldCleanup = unwindFieldCleanup(funcdecl, f);
+                    if (fieldCleanup !is null || hasCleanup(sbody))
+                    {
+                        auto catches = new Catches();
+                        if (fieldCleanup !is null)
+                        {
+                            // An Exception was already handled by the constructor's own field cleanup.
+                            Identifier eid = Identifier.generateId("__o");
+                            auto ets = new ThrowStatement(funcdecl.loc, new IdentifierExp(funcdecl.loc, eid));
+                            ets.internalThrow = true;
+                            auto ectch = new Catch(funcdecl.loc, getException(), eid, ets);
+                            ectch.internalCatch = true;
+                            catches.push(ectch);
+                        }
+
+                        Identifier id = Identifier.generateId("__o");
+                        auto ts = new ThrowStatement(funcdecl.loc, new IdentifierExp(funcdecl.loc, id));
+                        ts.internalThrow = true;
+                        Statement handler = fieldCleanup !is null ? new CompoundStatement(funcdecl.loc, fieldCleanup, ts) : ts;
+                        auto ctch = new Catch(funcdecl.loc, getThrowable(), id, handler);
+                        ctch.internalCatch = true;
+                        catches.push(ctch);
+
+                        sbody = new PeelStatement(sbody); // don't redo semantic()
+                        sbody = new TryCatchStatement(funcdecl.loc, sbody, catches);
+                        sbody = sbody.statementSemantic(sc2);
+                        funcdecl.hasNoEH = false;
+                    }
+                }
+}
 
                 // If declaration has no body, don't set sbody to prevent incorrect codegen.
                 if (funcdecl.fbody || funcdecl.allowsContractWithoutBody())
@@ -1484,11 +1508,7 @@ else
          */
         AggregateDeclaration ad = ctor.isMemberDecl();
         if (!ctor.fbody || !ad || !ad.fieldDtor ||
-            global.params.dtorFields == FeatureState.disabled || !global.params.useExceptions ||
-            // -funwind-errors adds Error cleanup to a nothrow ctor only when the
-            // field destructors are nothrow too, else the ctor itself could throw.
-            (ctor.type.toTypeFunction.isnothrow &&
-             (!ldc_unwindErrors || !ad.fieldDtor.type.toTypeFunction.isnothrow)))
+            global.params.dtorFields == FeatureState.disabled || !global.params.useExceptions || ctor.type.toTypeFunction.isnothrow)
             return visit(cast(FuncDeclaration)ctor);
 
         /* Generate:
@@ -1501,15 +1521,11 @@ else
         auto sexp = new ExpStatement(ctor.loc, ce);
         auto ss = new ScopeStatement(ctor.loc, sexp, ctor.loc);
 
-        // A nothrow ctor only gets here under -funwind-errors: its field
-        // destruction runs on Errors only, so don't hold it to the ctor's attributes.
-        if (ctor.type.toTypeFunction.isnothrow)
-            ce.ignoreAttributes = true;
         // @@@DEPRECATED_2.106@@@
         // Allow negligible attribute violations to allow for a smooth
         // transition. Remove this after the usual deprecation period
         // after 2.106.
-        else if (global.params.dtorFields == FeatureState.default_)
+        if (global.params.dtorFields == FeatureState.default_)
         {
             auto ctf = cast(TypeFunction) ctor.type;
             auto dtf = cast(TypeFunction) ad.fieldDtor.type;
@@ -1548,13 +1564,10 @@ else
              */
             Identifier id = Identifier.generateId("__o");
             auto ts = new ThrowStatement(ctor.loc, new IdentifierExp(ctor.loc, id));
-            // -funwind-errors: destroy the fields on Errors too, rethrowing them as-is
-            ts.internalThrow = ldc_unwindErrors;
             auto handler = new CompoundStatement(ctor.loc, ss, ts);
 
             auto catches = new Catches();
-            auto ctch = new Catch(ctor.loc, ldc_unwindErrors ? getThrowable() : getException(), id, handler);
-            ctch.internalCatch = ldc_unwindErrors;
+            auto ctch = new Catch(ctor.loc, getException(), id, handler);
             catches.push(ctch);
 
             ctor.fbody = new TryCatchStatement(ctor.loc, ctor.fbody, catches);
@@ -1756,8 +1769,82 @@ void semanticTypeInfoMembers(StructDeclaration sd)
     }
 }
 
-// Device-code kind of a module's `@compute` attribute; 0 for host-only code. Defined in gen/uda.cpp.
-extern (C) int hasComputeAttr(Dsymbol sym);
+version (IN_LLVM)
+{
+// A module is device code when it carries an `@compute` attribute from ldc.dcompute, however it is
+// spelled, including `CompileFor.hostAndDevice`, whose host and device builds share one AST. Before
+// the module's attributes are analyzed, a copy of them is analyzed to answer; when that copy cannot
+// be analyzed yet, the module counts as device code, so the flag leaves it alone.
+bool isComputeModule(Module m)
+{
+    if (m is null || m.userAttribDecl is null || m.userAttribDecl.atts is null)
+        return false;
+    auto uad = m.userAttribDecl;
+    // After the module's first pass, a declaration without a scope has had its attributes analyzed.
+    if (m.semanticRun >= PASS.semanticdone && uad._scope is null)
+        return holdsComputeAttribute(uad.atts);
+
+    // Otherwise a copy is analyzed, leaving the module's own attributes to their regular analysis.
+    Scope* sc = uad._scope !is null ? uad._scope : m._scope;
+    if (sc is null)
+        sc = Scope.createGlobal(m, global.errorSink);
+    import dmd.root.array : peekSlice;
+    auto atts = Expression.arraySyntaxCopy(uad.atts);
+    const errors = global.startGagging();
+    arrayExpressionSemantic(atts.peekSlice(), sc);
+    if (global.endGagging(errors))
+        return true;
+    return holdsComputeAttribute(atts);
+}
+
+// Analyzed attribute expressions hold `@compute` when one of them, or of the tuples among them, is
+// a value of ldc.dcompute's `compute` struct.
+private bool holdsComputeAttribute(Expressions* atts)
+{
+    foreach (e; *atts)
+    {
+        if (e is null)
+            continue;
+        if (auto te = e.isTupleExp())
+        {
+            if (te.exps !is null && holdsComputeAttribute(te.exps))
+                return true;
+            continue;
+        }
+        auto ts = e.type !is null ? e.type.isTypeStruct() : null;
+        if (ts is null || ts.sym.ident != Id.udaCompute)
+            continue;
+        auto md = ts.sym.getModule() !is null ? ts.sym.getModule().md : null;
+        if (md !is null && md.id == Id.dcompute && md.packages.length == 1 && md.packages[0] == Id.ldc)
+            return true;
+    }
+    return false;
+}
+
+// The statement that destroys a constructor's fields when a Throwable unwinds through it, or null
+// when there is none: only a nothrow field destructor that is at least as strict as the
+// constructor's @nogc, pure and @safe, counting those its inference has not ruled out, qualifies.
+private Statement unwindFieldCleanup(FuncDeclaration funcdecl, TypeFunction f)
+{
+    auto ctor = funcdecl.isCtorDeclaration();
+    if (ctor is null || global.params.dtorFields == FeatureState.disabled)
+        return null;
+    AggregateDeclaration ad = ctor.isMemberDecl();
+    if (ad is null || ad.fieldDtor is null || ad.fieldDtor.type is null || ad.fieldDtor.type.ty != Tfunction)
+        return null;
+    auto dtorType = cast(TypeFunction) ad.fieldDtor.type;
+    const ctorNogc = f.isnogc || funcdecl.nogcInprocess;
+    const ctorPure = f.purity || funcdecl.purityInprocess;
+    const ctorSafe = f.trust == TRUST.safe || funcdecl.safetyInprocess;
+    if (!dtorType.isnothrow || (ctorNogc && !dtorType.isnogc) || (ctorPure && !dtorType.purity) ||
+        (ctorSafe && dtorType.trust <= TRUST.system))
+        return null;
+
+    Expression e = new ThisExp(ctor.loc);
+    e.type = ad.type.mutableOf();
+    e = new DotVarExp(ctor.loc, e, ad.fieldDtor, false);
+    return new ScopeStatement(ctor.loc, new ExpStatement(ctor.loc, new CallExp(ctor.loc, e)), ctor.loc);
+}
 
 // A statement holds a cleanup when it contains a finally block or declares a variable whose
 // destructor runs when the variable goes out of scope.
@@ -1784,4 +1871,5 @@ private bool hasCleanup(Statement s)
     }
     foreachExpAndVar(s, (Expression e) { e.foreachVar(&checkVar); }, &checkVar);
     return found;
+}
 }

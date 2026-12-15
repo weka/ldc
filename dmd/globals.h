@@ -449,8 +449,10 @@ struct Global
 
 extern Global global;
 
+#if IN_LLVM
 // -funwind-errors (standalone so Param/Global keep their plugin-visible layout)
 extern "C" bool ldc_unwindErrors;
+#endif
 
 // Because int64_t and friends may be any integral type of the correct size,
 // we have to explicitly ask for the correct integer type to get the correct
