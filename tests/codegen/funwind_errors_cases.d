@@ -1,8 +1,8 @@
 // With -funwind-errors, cleanups run when an Error unwinds through nothrow code in the cases the
 // front end lowers differently: a try/finally it already keeps, an expression temporary, a by-value
-// parameter, and Errors raised inside a cleanup. A bounds check in the cleanup's own frame and
-// scope(failure) already run their cleanups without the flag. The thrown object, its trace and
-// its chain stay as they are without the flag.
+// parameter, a template constructor's fields, and Errors raised inside a cleanup. A bounds check in the cleanup's own frame, a
+// returned local and scope(failure) already run their cleanups without the flag. The caught object
+// is the one thrown, has a trace and has no chain.
 
 // RUN: %ldc -run %s
 // RUN: %ldc -funwind-errors -d-version=UnwindErrors -run %s
@@ -71,6 +71,39 @@ struct Parameter
 int byValueParameter(Parameter p, int[] a) nothrow @nogc
 {
     return p.value + boom(a, a.length);
+}
+
+__gshared int returnedDtors;
+
+struct Returned
+{
+    int value;
+    ~this() nothrow @nogc { returnedDtors++; }
+}
+
+// The local is constructed in place of the return value; the front end already destroys it when
+// an Error unwinds, without the flag.
+Returned returnedLocal(int[] a) nothrow @nogc
+{
+    Returned r;
+    r.value = boom(a, a.length);
+    return r;
+}
+
+__gshared int templateFieldDtors;
+
+struct TemplateField
+{
+    ~this() nothrow @nogc @system { templateFieldDtors++; }
+}
+
+// A template struct whose constructor's attributes are inferred; its constructor raises an Error
+// after the field is constructed.
+struct TemplateOwner(T)
+{
+    TemplateField field;
+    T value;
+    this(int[] a) nothrow { value = cast(T) boom(a, a.length); }
 }
 
 int withScopeFailure(int[] a) nothrow @nogc
@@ -144,10 +177,16 @@ void main()
     cast(void) caught({ cast(void) byValueParameter(Parameter(1), arr[]); });
     assert(parameterDtors == expected, "by-value parameter");
 
+    cast(void) caught({ cast(void) returnedLocal(arr[]); });
+    assert(returnedDtors == 1, "returned local runs with and without the flag");
+
+    cast(void) caught({ auto owner = TemplateOwner!int(arr[]); });
+    assert(templateFieldDtors == expected, "template constructor field");
+
     cast(void) caught({ cast(void) withScopeFailure(arr[]); });
     assert(scopeFailureCleanups == 1, "scope(failure) runs with and without the flag");
 
-    // The object caught is the one thrown, with the trace of its first throw and no chain.
+    // The object caught is the one thrown, with a trace and no chain.
     thrownError = new CustomError("stored");
     auto identity = caught({ rethrowsStoredError(); });
     assert(identity is thrownError, "identity");

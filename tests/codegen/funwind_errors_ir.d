@@ -22,3 +22,16 @@ int withDestructor(int i) nothrow @nogc
     S s;
     return callee(i);
 }
+
+// A function without a cleanup gets no landing pad under the flag either.
+// OFF-LABEL: define{{.*}}withoutCleanup
+// OFF-NOT: invoke
+// OFF: ret
+// ON-LABEL: define{{.*}}withoutCleanup
+// ON-NOT: invoke
+// ON-NOT: landingpad
+// ON: ret
+int withoutCleanup(int i) nothrow @nogc
+{
+    return callee(i);
+}
