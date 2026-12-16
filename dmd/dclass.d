@@ -1121,3 +1121,13 @@ private bool baseClassImplementsInterface(InterfaceDeclaration id, BaseClass* bc
         *poffset = 0;
     return false;
 }
+
+version (IN_LLVM)
+{
+    // Whether -funwind-errors is on and the target has exceptions, so cleanups run when an Error
+    // unwinds through nothrow code.
+    bool unwindsErrors()
+    {
+        return global.params.unwindErrors && global.params.useExceptions && ClassDeclaration.throwable !is null;
+    }
+}

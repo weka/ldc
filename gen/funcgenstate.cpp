@@ -112,8 +112,10 @@ llvm::CallBase *FuncGenState::callOrInvoke(llvm::Value *callee,
   llvm::Function *calleeFn = llvm::dyn_cast<llvm::Function>(callee);
 
   // Ignore 'nothrow' if there are active catch blocks handling non-Exception
-  // Throwables.
-  if (isNothrow && scopes.isCatchingNonExceptions())
+  // Throwables, or if -funwind-errors runs cleanups when an Error unwinds
+  // through nothrow code.
+  if (isNothrow &&
+      (scopes.isCatchingNonExceptions() || global.params.unwindErrors))
     isNothrow = false;
 
   // Intrinsics don't support invoking and 'nounwind' functions don't need it.
