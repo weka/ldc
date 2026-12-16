@@ -117,8 +117,9 @@ llvm::CallBase *FuncGenState::callOrInvoke(llvm::Value *callee,
     isNothrow = false;
 
   // Intrinsics don't support invoking and 'nounwind' functions don't need it.
+  // @compute device code has no exceptions.
   const bool doesNotThrow =
-      isNothrow || !global.params.useExceptions ||
+      isNothrow || !global.params.useExceptions || irs.dcomputetarget ||
       (calleeFn && (calleeFn->isIntrinsic() || calleeFn->doesNotThrow()));
 
   // calls inside a funclet must be annotated with its value

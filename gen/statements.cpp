@@ -869,15 +869,11 @@ public:
     irs->DBuilder.EmitBlockStart(stmt->finalbody->loc);
     stmt->finalbody->accept(this);
     irs->DBuilder.EmitBlockEnd();
-    CleanupCursor cleanupBefore;
-
-    // For @compute code, don't emit any exception handling as there are no
-    // exceptions anyway.
-    const bool computeCode = !!irs->dcomputetarget;
-    if (!computeCode) {
-      cleanupBefore = irs->funcGen().scopes.currentCleanupScope();
-      irs->funcGen().scopes.pushCleanup(finallybb, irs->scopebb());
-    }
+    // @compute code gets the cleanup scope too: it emits no landing pads, as
+    // callOrInvoke never emits an invoke there.
+    const CleanupCursor cleanupBefore =
+        irs->funcGen().scopes.currentCleanupScope();
+    irs->funcGen().scopes.pushCleanup(finallybb, irs->scopebb());
     // Emit the try block.
     irs->ir->SetInsertPoint(trybb);
 
@@ -887,14 +883,12 @@ public:
     irs->DBuilder.EmitBlockEnd();
 
     if (successbb) {
-      if (!computeCode)
-        irs->funcGen().scopes.runCleanups(cleanupBefore, successbb);
+      irs->funcGen().scopes.runCleanups(cleanupBefore, successbb);
       irs->ir->SetInsertPoint(successbb);
       // PGO counter tracks the continuation of the try-finally statement
       PGO.emitCounterIncrement(stmt);
     }
-    if (!computeCode)
-      irs->funcGen().scopes.popCleanups(cleanupBefore);
+    irs->funcGen().scopes.popCleanups(cleanupBefore);
   }
 
   //////////////////////////////////////////////////////////////////////////
