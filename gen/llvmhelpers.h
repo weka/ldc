@@ -204,6 +204,26 @@ bool DtoLowerMagicIntrinsic(IRState *p, FuncDeclaration *fndecl, CallExp *e,
                             DValue *&result);
 
 ///
+// Whether -funwind-errors cleanups apply to the code being generated: the flag
+// is on, exceptions are enabled and the code is not @compute device code.
+bool unwindErrorsInCodegen();
+
+// The struct whose destructor a value of `type` (a struct or a static array of
+// structs) needs, or null when it has none.
+StructDeclaration *partialCleanupStruct(Type *type);
+
+// Pushes a cleanup that destroys `elemCount` consecutive structs at `addr`, in
+// reverse order, while the returned slot holds that address. The slot starts
+// out null at function entry. Used under -funwind-errors to destroy the parts of
+// a partly built value (arguments, literal elements) when a later part raises.
+LLValue *pushPartialDtorCleanup(StructDeclaration *sd, uint64_t elemCount,
+                                LLValue *addr);
+
+// Disarms the given partial-construction cleanups once their value is complete.
+// They stay registered until the enclosing expression's cleanups are popped:
+// front-end temporaries pushed above them must stay live past that point.
+void disarmPartialDtorCleanups(const std::vector<LLValue *> &slots);
+
 DValue *DtoCallFunction(const Loc &loc, Type *resulttype, DValue *fnval,
                         Expressions *arguments, LLValue *sretPointer = nullptr);
 

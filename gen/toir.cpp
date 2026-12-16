@@ -114,6 +114,13 @@ static void write_struct_literal(Loc loc, LLValue *mem, StructDeclaration *sd,
     return l.field->offset < r.field->offset;
   });
 
+  // Under -funwind-errors, each field built so far is destroyed if a later
+  // field's initializer raises; the literal owns them once all are built.
+  const bool destroyFieldsOnErrors =
+      unwindErrorsInCodegen() && !sd->isUnionDeclaration();
+  // Slots of the armed field cleanups, disarmed once every field is built.
+  std::vector<LLValue *> partialSlots;
+
   unsigned offset = 0;
   for (size_t i = 0; i < data.size(); ++i) {
     const auto vd = data[i].field;
@@ -187,6 +194,15 @@ static void write_struct_literal(Loc loc, LLValue *mem, StructDeclaration *sd,
           if (expr->isLvalue())
             callPostblit(loc, expr, DtoLVal(field));
         }
+        // A union member is never destroyed, and the last field has no later
+        // initializer that could raise.
+        if (destroyFieldsOnErrors && !vd->overlapped() && i + 1 < data.size()) {
+          if (StructDeclaration *fieldSd = partialCleanupStruct(vd->type)) {
+            partialSlots.push_back(pushPartialDtorCleanup(
+                fieldSd, vd->type->size() / fieldSd->type->size(),
+                DtoLVal(field)));
+          }
+        }
       } else {
         assert(vd == sd->vthis);
         IF_LOG Logger::println("initializing vthis");
@@ -201,6 +217,8 @@ static void write_struct_literal(Loc loc, LLValue *mem, StructDeclaration *sd,
       offset += gDataLayout->getTypeStoreSize(DtoType(vd->type));
     }
   }
+
+  disarmPartialDtorCleanups(partialSlots);
 
   // initialize trailing padding
   if (sd->structsize != offset) {
@@ -2390,9 +2408,14 @@ public:
       result = new DSliceValue(arrayType, DtoConstSize_t(len),
                                DtoBitCast(global, getPtrToType(llElemType)));
     } else {
+      // Under -funwind-errors the elements are default-initialized first when
+      // they have a destructor: if a later element raises, the GC finalizes
+      // the slots not built yet, which must hold their initial value.
+      const bool defaultInit =
+          unwindErrorsInCodegen() && partialCleanupStruct(elemType) != nullptr;
       DSliceValue *dynSlice = DtoNewDynArray(
           e->loc, arrayType,
-          new DConstValue(Type::tsize_t, DtoConstSize_t(len)), false);
+          new DConstValue(Type::tsize_t, DtoConstSize_t(len)), defaultInit);
       initializeArrayLiteral(
           p, e, DtoBitCast(dynSlice->getPtr(), getPtrToType(llStoType)),
           llStoType);

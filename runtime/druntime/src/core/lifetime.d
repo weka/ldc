@@ -1233,6 +1233,23 @@ pure nothrow @safe /* @nogc */ unittest
 }
 // Bulk of emplace unittests ends here
 
+version (LDC_UnwindErrors)
+{
+    // Destroys `obj` on a -funwind-errors cleanup path, which only an Error reaches, without
+    // changing the calling function's attribute checks or inference.
+    package(core) void destroyOnUnwindError(T)(ref T obj) @trusted
+    {
+        alias Destroy = void function(ref T) pure nothrow @nogc @safe;
+        (cast(Destroy) &destroyWithOwnAttributes!T)(obj);
+    }
+
+    // Destroys `obj`, with the attributes of its destructor.
+    private void destroyWithOwnAttributes(T)(ref T obj)
+    {
+        destroy(obj);
+    }
+}
+
 /**
  * Emplaces a copy of the specified source value into uninitialized memory,
  * i.e., simulates `T target = source` copy-construction for cases where the
@@ -1290,6 +1307,18 @@ void copyEmplace(S, T)(ref S source, ref T target) @system
         static if (hasElaborateCopyConstructor!E)
         {
             size_t i;
+            version (LDC_UnwindErrors)
+            {
+                // Under -funwind-errors an Error from an element's copy also destroys, in
+                // reverse order, the elements constructed so far. Set once the copies
+                // complete or the Exception handler below destroyed them.
+                bool copiesSettled;
+                scope (exit) if (!copiesSettled)
+                {
+                    while (i--)
+                        destroyOnUnwindError(*cast(Unconst!(E)*) &target[i]);
+                }
+            }
             try
             {
                 for (i = 0; i < n; i++)
@@ -1300,8 +1329,10 @@ void copyEmplace(S, T)(ref S source, ref T target) @system
                 // destroy, in reverse order, what we've constructed so far
                 while (i--)
                     destroy(*cast(Unconst!(E)*) &target[i]);
+                version (LDC_UnwindErrors) copiesSettled = true;
                 throw e;
             }
+            version (LDC_UnwindErrors) copiesSettled = true;
         }
         else // trivial copy
         {

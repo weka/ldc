@@ -1014,6 +1014,8 @@ void registerPredefinedVersions() {
       VersionCondition::addPredefinedGlobalIdent("D_ModuleInfo");
     if (global.params.useExceptions)
       VersionCondition::addPredefinedGlobalIdent("D_Exceptions");
+    if (global.params.useExceptions && global.params.unwindErrors)
+      VersionCondition::addPredefinedGlobalIdent("LDC_UnwindErrors");
     if (global.params.useTypeInfo)
       VersionCondition::addPredefinedGlobalIdent("D_TypeInfo");
   }

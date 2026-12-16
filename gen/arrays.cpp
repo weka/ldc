@@ -617,6 +617,12 @@ void initializeArrayLiteral(IRState *p, ArrayLiteralExp *ale,
                 DtoConstSize_t(getTypeAllocSize(constarr->getType())));
     }
   } else {
+    // Under -funwind-errors, each element built so far is destroyed if a later
+    // element raises; the array owns them once all are built.
+    const bool destroyElemsOnErrors = unwindErrorsInCodegen();
+    // Slots of the armed element cleanups, disarmed once every element is built.
+    std::vector<LLValue *> partialSlots;
+
     // Store the elements one by one.
     for (size_t i = 0; i < elemCount; ++i) {
       Expression *rhsExp = indexArrayLiteral(ale, i);
@@ -627,7 +633,16 @@ void initializeArrayLiteral(IRState *p, ArrayLiteralExp *ale,
       // try to construct it in-place
       if (!toInPlaceConstruction(&lhs, rhsExp))
         DtoAssign(ale->loc, &lhs, toElem(rhsExp), EXP::blit);
+
+      if (destroyElemsOnErrors && i + 1 < elemCount) {
+        if (StructDeclaration *sd = partialCleanupStruct(rhsExp->type)) {
+          partialSlots.push_back(pushPartialDtorCleanup(
+              sd, rhsExp->type->size() / sd->type->size(), lhsPtr));
+        }
+      }
     }
+
+    disarmPartialDtorCleanups(partialSlots);
   }
 }
 

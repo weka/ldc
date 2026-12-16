@@ -69,6 +69,22 @@ Tarr _d_arrayctor(Tarr : T[], T)(return scope Tarr to, scope Tarr from, char* ma
     static if (hasElaborateCopyConstructor!T)
     {
         size_t i;
+        version (LDC_UnwindErrors)
+        {
+            // Under -funwind-errors an Error from an element's copy also destroys, in reverse
+            // order, the elements constructed so far. Set once the copies complete or the
+            // Exception handler below destroyed them.
+            bool copiesSettled;
+            scope (exit) if (!copiesSettled)
+            {
+                import core.lifetime : destroyOnUnwindError;
+                while (i--)
+                {
+                    auto elem = cast(Unqual!T*) &to[i];
+                    destroyOnUnwindError(*elem);
+                }
+            }
+        }
         try
         {
             for (i = 0; i < to.length; i++)
@@ -84,8 +100,10 @@ Tarr _d_arrayctor(Tarr : T[], T)(return scope Tarr to, scope Tarr from, char* ma
                 destroy(*elem);
             }
 
+            version (LDC_UnwindErrors) copiesSettled = true;
             throw o;
         }
+        version (LDC_UnwindErrors) copiesSettled = true;
     }
     else
     {
@@ -209,6 +227,22 @@ void _d_arraysetctor(Tarr : T[], T)(scope Tarr p, scope ref T value) @trusted
     import core.lifetime : copyEmplace;
 
     size_t i;
+    version (LDC_UnwindErrors)
+    {
+        // Under -funwind-errors an Error from an element's copy also destroys, in reverse order,
+        // the elements constructed so far. Set once the copies complete or the Exception
+        // handler below destroyed them.
+        bool copiesSettled;
+        scope (exit) if (!copiesSettled)
+        {
+            import core.lifetime : destroyOnUnwindError;
+            while (i--)
+            {
+                auto elem = cast(Unqual!T*)&p[i];
+                destroyOnUnwindError(*elem);
+            }
+        }
+    }
     try
     {
         for (i = 0; i < p.length; i++)
@@ -223,8 +257,10 @@ void _d_arraysetctor(Tarr : T[], T)(scope Tarr p, scope ref T value) @trusted
             destroy(*elem);
         }
 
+        version (LDC_UnwindErrors) copiesSettled = true;
         throw o;
     }
+    version (LDC_UnwindErrors) copiesSettled = true;
 }
 
 // postblit

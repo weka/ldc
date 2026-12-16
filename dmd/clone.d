@@ -1253,6 +1253,9 @@ FuncDeclaration buildPostBlit(StructDeclaration sd, Scope* sc)
 
     VarDeclaration[] fieldsToDestroy;
     auto postblitCalls = new Statements();
+    // The flag that -funwind-errors partial-copy cleanups check, set once every field is copied;
+    // null while no such cleanup exists.
+    VarDeclaration postblitDone;
     // iterate through all the struct fields that are not disabled
     for (size_t i = 0; i < sd.fields.length && !(stc & STC.disable); i++)
     {
@@ -1275,7 +1278,14 @@ FuncDeclaration buildPostBlit(StructDeclaration sd, Scope* sc)
         // block to destroy any prior successfully postblitted fields should
         // this field's postblit fail.
         // Don't generate it for betterC code since it cannot throw exceptions.
-        if (fieldsToDestroy.length > 0 && !(cast(TypeFunction)sdv.postblit.type).isnothrow && global.params.useExceptions)
+        // Whether this field's postblit is nothrow, so only an Error can leave it.
+        const postblitIsNothrow = (cast(TypeFunction)sdv.postblit.type).isnothrow;
+        // Under -funwind-errors an Error raised by a nothrow postblit also destroys the prior fields.
+        version (IN_LLVM)
+            const destroyOnErrors = postblitIsNothrow && unwindsErrors();
+        else
+            enum destroyOnErrors = false;
+        if (fieldsToDestroy.length > 0 && (!postblitIsNothrow || destroyOnErrors) && global.params.useExceptions)
         {
              // create a list of destructors that need to be called
             Expression[] dtorCalls;
@@ -1330,6 +1340,8 @@ FuncDeclaration buildPostBlit(StructDeclaration sd, Scope* sc)
                     dtorCalls ~= ex;
                 }
             }
+            // The fields these destructor calls destroy.
+            auto destroyedFields = fieldsToDestroy;
             fieldsToDestroy = [];
 
             // aggregate the destructor calls
@@ -1339,8 +1351,36 @@ FuncDeclaration buildPostBlit(StructDeclaration sd, Scope* sc)
                 dtors.push(new ExpStatement(loc, dc));
             }
 
-            // put destructor calls in a `scope(failure)` block
-            postblitCalls.push(new ScopeGuardStatement(loc, TOK.onScopeFailure, new CompoundStatement(loc, dtors)));
+            if (destroyOnErrors)
+            {
+                // Under -funwind-errors: `scope(exit) if (!__postblitDone) { dtors }`, which holds no
+                // catch, so @compute code accepts it; the postblit sets __postblitDone as it returns.
+                if (postblitDone is null)
+                {
+                    postblitDone = new VarDeclaration(loc, Type.tbool, Identifier.generateId("__postblitDone"),
+                        new ExpInitializer(loc, IntegerExp.createBool(false)));
+                    postblitCalls.push(new ExpStatement(loc, new DeclarationExp(loc, postblitDone)));
+                }
+                // Only an Error reaches the destructor calls, so they leave out the postblit's
+                // attribute checks and inference: a debug statement skips @safe, pure and @nogc,
+                // and inDebugStatement skips nothrow.
+                foreach (dc; dtorCalls)
+                {
+                    if (auto dce = dc.isCallExp())
+                        dce.inDebugStatement = true;
+                }
+                auto notDone = new NotExp(loc, new VarExp(loc, postblitDone));
+                auto ifFailed = new IfStatement(loc, null, notDone,
+                    new DebugStatement(loc, new CompoundStatement(loc,
+                        new CompoundStatement(loc, dtors), resetDestroyedFields(destroyedFields, loc))),
+                    null, loc);
+                postblitCalls.push(new ScopeGuardStatement(loc, TOK.onScopeExit, ifFailed));
+            }
+            else
+            {
+                // put destructor calls in a `scope(failure)` block
+                postblitCalls.push(new ScopeGuardStatement(loc, TOK.onScopeFailure, new CompoundStatement(loc, dtors)));
+            }
         }
 
         // perform semantic on the member postblit in order to
@@ -1419,6 +1459,9 @@ FuncDeclaration buildPostBlit(StructDeclaration sd, Scope* sc)
         }
     }
 
+    if (postblitDone !is null && !(stc & STC.disable))
+        postblitCalls.push(new ExpStatement(loc, new AssignExp(loc, new VarExp(loc, postblitDone), IntegerExp.createBool(true))));
+
     void checkShared()
     {
         if (sd.type.isShared())
@@ -1441,6 +1484,24 @@ FuncDeclaration buildPostBlit(StructDeclaration sd, Scope* sc)
 
     // create __xpostblit, which is the generated postblit
     FuncDeclaration xpostblit = null;
+
+    // Under -funwind-errors, when a user-defined postblit raises, the fields copied before it are
+    // destroyed: they are complete, but the copy as a whole is not. Its body is wrapped, so it keeps
+    // its own type, qualifiers and attributes; @compute code holds no catch.
+    version (IN_LLVM)
+    {
+        import dmd.semantic3 : isComputeModule;
+        if (unwindsErrors() && sd.fieldDtor && !(sd.fieldDtor.storage_class & STC.disable) &&
+            !isComputeModule(sd.getModule()))
+        {
+            foreach (fd; sd.postblits)
+            {
+                if (fd.ident != Id.__fieldPostblit && fd.fbody && !(fd.storage_class & STC.disable))
+                    fd.fbody = destroyFieldsOnError(sd, fd.fbody, fd.loc);
+            }
+        }
+    }
+
     switch (sd.postblits.length)
     {
     case 0:
@@ -1718,4 +1779,67 @@ bool buildCopyCtor(StructDeclaration sd, Scope* sc)
         ccd.fbody = null;
     }
     return true;
+}
+
+version (IN_LLVM)
+{
+// The fields of `ad` that its field destructor destroys: those needing destruction, except union
+// members.
+VarDeclaration[] fieldsWithDtors(AggregateDeclaration ad)
+{
+    VarDeclaration[] result;
+    foreach (v; ad.fields)
+    {
+        if (!v.overlapped && v.type.needsDestruction())
+            result ~= v;
+    }
+    return result;
+}
+
+// Statements that reset `fields` of `this` to their initial values after a -funwind-errors
+// cleanup destroyed them, so a later finalization of GC memory holding the object doesn't
+// destroy them again. They belong in a debug statement, as they write through a cast.
+Statement resetDestroyedFields(VarDeclaration[] fields, const ref Loc loc)
+{
+    auto resets = new Statements();
+    foreach (v; fields)
+    {
+        // The field's type without qualifiers, so neither the write nor the initial value is shared.
+        Type plain = v.type.mutableOf().unSharedOf();
+        Expression target = new ThisExp(loc);
+        target = new DotVarExp(loc, target, v);
+        target = new AddrExp(loc, target);
+        target = new CastExp(loc, target, plain.pointerTo());
+        target = new PtrExp(loc, target);
+        resets.push(new ExpStatement(loc, new BlitExp(loc, target, plain.defaultInitLiteral(loc))));
+    }
+    return new CompoundStatement(loc, resets);
+}
+
+// `body` wrapped so that an Error or Exception leaving it destroys the fields of `this`, which a
+// postblit has already copied, and resets them to their initial values:
+//   try { body } catch (Throwable __e) { debug { (*cast(S*)&this).__fieldDtor(); <resets> } throw __e; }
+// The catch and rethrow are internal, and the cleanup leaves out the postblit's attribute checks
+// and inference.
+Statement destroyFieldsOnError(StructDeclaration sd, Statement body, const ref Loc loc)
+{
+    Expression self = new ThisExp(loc);
+    self = new AddrExp(loc, self);
+    self = new CastExp(loc, self, sd.type.mutableOf().unSharedOf().pointerTo());
+    self = new PtrExp(loc, self);
+    auto dtorCall = new CallExp(loc, new DotVarExp(loc, self, sd.fieldDtor, false));
+    dtorCall.inDebugStatement = true;
+    auto cleanup = new CompoundStatement(loc, new ExpStatement(loc, dtorCall),
+        resetDestroyedFields(fieldsWithDtors(sd), loc));
+
+    Identifier eid = Identifier.generateId("__e");
+    auto rethrow = new ThrowStatement(loc, new IdentifierExp(loc, eid));
+    rethrow.internalThrow = true;
+    auto handler = new CompoundStatement(loc, new DebugStatement(loc, cleanup), rethrow);
+    auto ctch = new Catch(loc, getThrowable(), eid, handler);
+    ctch.internalCatch = true;
+    auto catches = new Catches();
+    catches.push(ctch);
+    return new TryCatchStatement(loc, body, catches);
+}
 }

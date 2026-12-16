@@ -12,6 +12,7 @@
 #include "dmd/errors.h"
 #include "dmd/expression.h"
 #include "dmd/id.h"
+#include "dmd/identifier.h"
 #include "dmd/mtype.h"
 #include "dmd/target.h"
 #include "dmd/template.h"
@@ -77,6 +78,135 @@ TypeFunction *DtoTypeFunction(DValue *fnval) {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+namespace {
+// Whether the temporary's front-end destructor is `__gate || dtor`, which
+// functionParameters builds for an argument before one that may throw.
+bool hasGatedDtor(VarDeclaration *vd) {
+  auto le = vd->edtor->isLogicalExp();
+  if (!le)
+    return false;
+  auto gateExp = le->e1->isVarExp();
+  return gateExp &&
+         strncmp(gateExp->var->ident->toChars(), "__gate", 6) == 0;
+}
+
+// The struct whose destructor a by-value argument needs when -funwind-errors
+// destroys it because a later argument raises, or null when it needs none:
+// a ref, out or lazy parameter, an lvalue the caller still owns, or a
+// temporary the front end already destroys on every path. A temporary whose
+// front-end destructor is gated (`__gate || dtor`, built when an earlier
+// argument may throw an Exception) still needs it: the gate is closed once
+// the Exception can no longer occur, before the later arguments run.
+StructDeclaration *argumentDtorStruct(Parameter *formalParam,
+                                      Expression *argexp,
+                                      bool isLValueExp) {
+  if (formalParam &&
+      (formalParam->isReference() || (formalParam->storageClass & STClazy)))
+    return nullptr;
+  if (isLValueExp)
+    return nullptr;
+  Expression *tail = argexp;
+  if (auto ce = tail->isCommaExp())
+    tail = ce->getTail();
+  if (auto ve = tail->isVarExp()) {
+    if (auto vd = ve->var->isVarDeclaration()) {
+      if (vd->needsScopeDtor() && !hasGatedDtor(vd))
+        return nullptr;
+    }
+  }
+  return partialCleanupStruct(argexp->type);
+}
+
+} // anonymous namespace
+
+bool unwindErrorsInCodegen() {
+  return global.params.unwindErrors && global.params.useExceptions &&
+         ClassDeclaration::throwable && !gIR->dcomputetarget;
+}
+
+StructDeclaration *partialCleanupStruct(Type *type) {
+  auto ts = type->baseElemOf()->isTypeStruct();
+  if (!ts || !ts->sym->dtor || (ts->sym->dtor->storage_class & STCdisable))
+    return nullptr;
+  return ts->sym;
+}
+
+namespace {
+// Destroys the struct at `addr` and resets it to its initial value, as
+// `destroy` does, so a later finalization of GC memory holding it is harmless.
+void destroyAndReset(StructDeclaration *sd, llvm::Function *dtorFn,
+                     bool dtorIsNothrow, LLValue *addr) {
+  gIR->funcGen().callOrInvoke(dtorFn, dtorFn->getFunctionType(), {addr}, "",
+                              dtorIsNothrow);
+  DtoResolveStruct(sd);
+  LLType *const structTy = DtoType(sd->type);
+  if (sd->zeroInit()) {
+    DtoMemSetZero(structTy, addr);
+  } else {
+    LLValue *initsym = getIrAggr(sd)->getInitSymbol();
+    DtoMemCpy(structTy, addr, initsym);
+  }
+}
+} // anonymous namespace
+
+LLValue *pushPartialDtorCleanup(StructDeclaration *sd, uint64_t elemCount,
+                                LLValue *argAddr) {
+  auto &funcGen = gIR->funcGen();
+  LLType *const ptrTy = getVoidPtrType();
+  llvm::AllocaInst *slot = DtoRawAlloca(ptrTy, 0, ".argdtor.slot");
+  new llvm::StoreInst(getNullPtr(ptrTy), slot, funcGen.allocapoint);
+  DtoStore(argAddr, slot);
+
+  FuncDeclaration *dtor = sd->dtor;
+  DtoResolveFunction(dtor);
+  DtoDeclareFunction(dtor);
+  llvm::Function *dtorFn = getIrFunc(dtor)->getLLVMCallee();
+  const bool dtorIsNothrow = dtor->type->toTypeFunction()->isnothrow();
+
+  llvm::BasicBlock *beginBB = gIR->insertBB("argdtor");
+  llvm::BasicBlock *callBB = gIR->insertBBAfter(beginBB, "argdtor.call");
+  llvm::BasicBlock *endBB = gIR->insertBBAfter(callBB, "argdtor.end");
+  const auto savedInsertPoint = gIR->saveInsertPoint();
+  gIR->ir->SetInsertPoint(beginBB);
+  LLValue *armedAddr = DtoLoad(ptrTy, slot);
+  gIR->ir->CreateCondBr(gIR->ir->CreateIsNotNull(armedAddr), callBB, endBB);
+  gIR->ir->SetInsertPoint(callBB);
+  if (elemCount == 1) {
+    destroyAndReset(sd, dtorFn, dtorIsNothrow, armedAddr);
+    gIR->ir->CreateBr(endBB);
+  } else {
+    // Destroys the elements from the last to the first.
+    LLType *const sizeTy = DtoSize_t();
+    llvm::AllocaInst *remaining = DtoRawAlloca(sizeTy, 0, ".argdtor.remaining");
+    DtoStore(DtoConstSize_t(elemCount), remaining);
+    llvm::BasicBlock *loopBB = gIR->insertBBAfter(callBB, "argdtor.loop");
+    llvm::BasicBlock *elemBB = gIR->insertBBAfter(loopBB, "argdtor.elem");
+    gIR->ir->CreateBr(loopBB);
+    gIR->ir->SetInsertPoint(loopBB);
+    LLValue *left = DtoLoad(sizeTy, remaining);
+    gIR->ir->CreateCondBr(
+        gIR->ir->CreateICmpEQ(left, DtoConstSize_t(0)), endBB,
+        elemBB);
+    gIR->ir->SetInsertPoint(elemBB);
+    LLValue *index = gIR->ir->CreateSub(left, DtoConstSize_t(1));
+    DtoStore(index, remaining);
+    LLValue *offset = gIR->ir->CreateMul(
+        index, DtoConstSize_t(sd->type->size()));
+    LLValue *elemAddr = gIR->ir->CreateGEP(
+        llvm::Type::getInt8Ty(gIR->context()), armedAddr, offset);
+    destroyAndReset(sd, dtorFn, dtorIsNothrow, elemAddr);
+    gIR->ir->CreateBr(loopBB);
+  }
+  funcGen.scopes.pushCleanup(beginBB, endBB);
+  return slot;
+}
+
+void disarmPartialDtorCleanups(const std::vector<LLValue *> &slots) {
+  for (LLValue *slot : slots) {
+    DtoStore(getNullPtr(getVoidPtrType()), slot);
+  }
+}
+
 static void addExplicitArguments(std::vector<LLValue *> &args, AttrSet &attrs,
                                  IrFuncTy &irFty, LLFunctionType *calleeType,
                                  Expressions &argexps,
@@ -129,6 +259,14 @@ static void addExplicitArguments(std::vector<LLValue *> &args, AttrSet &attrs,
   args.resize(implicitLLArgCount + explicitLLArgCount,
               static_cast<llvm::Value *>(nullptr));
 
+  // Under -funwind-errors, a by-value argument with a destructor is destroyed
+  // if a later argument raises before the call takes it over; the callee
+  // destroys it otherwise.
+  const bool destroyArgsOnErrors =
+      unwindErrorsInCodegen() && target.isCalleeDestroyingArgs(irFty.type);
+  // Slots of the armed argument cleanups, disarmed once all arguments exist.
+  std::vector<LLValue *> argDtorSlots;
+
   size_t dArgIndex = 0;
   for (size_t i = 0; i < explicitLLArgCount; ++i, ++dArgIndex) {
     const bool isVararg = (i >= formalLLArgCount);
@@ -168,6 +306,16 @@ static void addExplicitArguments(std::vector<LLValue *> &args, AttrSet &attrs,
         }
       }
     }
+    if (destroyArgsOnErrors) {
+      if (StructDeclaration *sd =
+              argumentDtorStruct(formalParam, argexp, isLValueExp)) {
+        LLValue *argAddr =
+            dval->isLVal() ? DtoLVal(dval) : DtoAllocaDump(dval, ".argdtor");
+        const uint64_t elemCount = argexp->type->size() / sd->type->size();
+        argDtorSlots.push_back(pushPartialDtorCleanup(sd, elemCount, argAddr));
+      }
+    }
+
     llvm::Value *llVal = irFty.putArg(*irArg, dval, isLValueExp,
                                       dArgIndex == explicitDArgCount - 1);
 
@@ -209,6 +357,8 @@ static void addExplicitArguments(std::vector<LLValue *> &args, AttrSet &attrs,
   for (; dArgIndex < explicitDArgCount; ++dArgIndex) {
     toElem(argexps[dArgIndex]);
   }
+
+  disarmPartialDtorCleanups(argDtorSlots);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

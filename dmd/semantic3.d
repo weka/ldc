@@ -1227,7 +1227,13 @@ else
                                     f.isnothrow = false;
                             }
 
-                            if (sbody.blockExit(funcdecl, f.isnothrow ? global.errorSink : null) == BE.fallthru)
+                            // Whether -funwind-errors destroys the parameter when an Error unwinds through the body.
+                            version (IN_LLVM)
+                                const destroyOnErrors = unwindsErrors();
+                            else
+                                enum destroyOnErrors = false;
+
+                            if (sbody.blockExit(funcdecl, f.isnothrow ? global.errorSink : null) == BE.fallthru && !destroyOnErrors)
                                 sbody = new CompoundStatement(Loc.initial, sbody, s);
                             else
                                 sbody = new TryFinallyStatement(Loc.initial, sbody, s);
@@ -1462,8 +1468,16 @@ else
          * https://issues.dlang.org/show_bug.cgi?id=14246
          */
         AggregateDeclaration ad = ctor.isMemberDecl();
+        // Whether -funwind-errors also destroys the fields when an Error leaves the constructor;
+        // @compute code holds no catch, and a disabled field destructor can't be called.
+        version (IN_LLVM)
+            const destroyOnErrors = unwindsErrors() && ad && ad.fieldDtor &&
+                !(ad.fieldDtor.storage_class & STC.disable) && !isComputeModule(ctor.getModule());
+        else
+            enum destroyOnErrors = false;
         if (!ctor.fbody || !ad || !ad.fieldDtor ||
-            global.params.dtorFields == FeatureState.disabled || !global.params.useExceptions || ctor.type.toTypeFunction.isnothrow)
+            global.params.dtorFields == FeatureState.disabled || !global.params.useExceptions ||
+            (ctor.type.toTypeFunction.isnothrow && !destroyOnErrors))
             return visit(cast(FuncDeclaration)ctor);
 
         /* Generate:
@@ -1480,7 +1494,9 @@ else
         // Allow negligible attribute violations to allow for a smooth
         // transition. Remove this after the usual deprecation period
         // after 2.106.
-        if (global.params.dtorFields == FeatureState.default_)
+        // A nothrow constructor only gets the -funwind-errors cleanup below, which leaves out
+        // attribute checks, so it has no attribute mismatch to report.
+        if (global.params.dtorFields == FeatureState.default_ && !ctor.type.toTypeFunction.isnothrow)
         {
             auto ctf = cast(TypeFunction) ctor.type;
             auto dtf = cast(TypeFunction) ad.fieldDtor.type;
@@ -1520,10 +1536,50 @@ else
             Identifier id = Identifier.generateId("__o");
             auto ts = new ThrowStatement(ctor.loc, new IdentifierExp(ctor.loc, id));
             auto handler = new CompoundStatement(ctor.loc, ss, ts);
+            if (destroyOnErrors)
+            {
+                // Under -funwind-errors the destroyed fields are also reset to their initial
+                // values, so a later finalization of GC memory holding the object doesn't
+                // destroy them again.
+                import dmd.clone : fieldsWithDtors, resetDestroyedFields;
+                handler = new CompoundStatement(ctor.loc, ss,
+                    new DebugStatement(ctor.loc, resetDestroyedFields(fieldsWithDtors(ad), ctor.loc)), ts);
+            }
 
             auto catches = new Catches();
-            auto ctch = new Catch(ctor.loc, getException(), id, handler);
-            catches.push(ctch);
+            // A nothrow constructor gets only the -funwind-errors catch below.
+            if (!ctor.type.toTypeFunction.isnothrow)
+            {
+                auto ctch = new Catch(ctor.loc, getException(), id, handler);
+                catches.push(ctch);
+            }
+
+            if (destroyOnErrors)
+            {
+                /* Under -funwind-errors also generate:
+                 *   catch (Throwable __e) { this.fieldDtor(); throw __e; }
+                 * The catch and rethrow are internal and the cleanup leaves out the constructor's
+                 * attribute checks and inference, as only an Error reaches it.
+                 */
+                Expression ee = new ThisExp(ctor.loc);
+                ee.type = ad.type.mutableOf();
+                ee = new DotVarExp(ctor.loc, ee, ad.fieldDtor, false);
+                auto errorDtorCall = new CallExp(ctor.loc, ee);
+                errorDtorCall.inDebugStatement = true;
+                Identifier eid = Identifier.generateId("__e");
+                auto ets = new ThrowStatement(ctor.loc, new IdentifierExp(ctor.loc, eid));
+                ets.internalThrow = true;
+                // A debug statement is analyzed without the constructor's @safe, pure and @nogc checks.
+                // The fields are reset to their initial values after being destroyed, so a later
+                // finalization of GC memory holding the object doesn't destroy them again.
+                import dmd.clone : fieldsWithDtors, resetDestroyedFields;
+                auto errorCleanup = new CompoundStatement(ctor.loc, new ExpStatement(ctor.loc, errorDtorCall),
+                    resetDestroyedFields(fieldsWithDtors(ad), ctor.loc));
+                auto errorHandler = new CompoundStatement(ctor.loc, new DebugStatement(ctor.loc, errorCleanup), ets);
+                auto ectch = new Catch(ctor.loc, getThrowable(), eid, errorHandler);
+                ectch.internalCatch = true;
+                catches.push(ectch);
+            }
 
             ctor.fbody = new TryCatchStatement(ctor.loc, ctor.fbody, catches);
         }
@@ -1722,4 +1778,57 @@ void semanticTypeInfoMembers(StructDeclaration sd)
     {
         sd.dtor.semantic3(sd.dtor._scope);
     }
+}
+
+version (IN_LLVM)
+{
+// A module is device code when it carries an `@compute` attribute from ldc.dcompute, however it is
+// spelled, including `CompileFor.hostAndDevice`, whose host and device builds share one AST. Before
+// the module's attributes are analyzed, a copy of them is analyzed to answer; when that copy cannot
+// be analyzed yet, the module counts as device code, so the flag leaves it alone.
+bool isComputeModule(Module m)
+{
+    if (m is null || m.userAttribDecl is null || m.userAttribDecl.atts is null)
+        return false;
+    auto uad = m.userAttribDecl;
+    // After the module's first pass, a declaration without a scope has had its attributes analyzed.
+    if (m.semanticRun >= PASS.semanticdone && uad._scope is null)
+        return holdsComputeAttribute(uad.atts);
+
+    // Otherwise a copy is analyzed, leaving the module's own attributes to their regular analysis.
+    Scope* sc = uad._scope !is null ? uad._scope : m._scope;
+    if (sc is null)
+        sc = Scope.createGlobal(m, global.errorSink);
+    import dmd.root.array : peekSlice;
+    auto atts = Expression.arraySyntaxCopy(uad.atts);
+    const errors = global.startGagging();
+    arrayExpressionSemantic(atts.peekSlice(), sc);
+    if (global.endGagging(errors))
+        return true;
+    return holdsComputeAttribute(atts);
+}
+
+// Analyzed attribute expressions hold `@compute` when one of them, or of the tuples among them, is
+// a value of ldc.dcompute's `compute` struct.
+private bool holdsComputeAttribute(Expressions* atts)
+{
+    foreach (e; *atts)
+    {
+        if (e is null)
+            continue;
+        if (auto te = e.isTupleExp())
+        {
+            if (te.exps !is null && holdsComputeAttribute(te.exps))
+                return true;
+            continue;
+        }
+        auto ts = e.type !is null ? e.type.isTypeStruct() : null;
+        if (ts is null || ts.sym.ident != Id.udaCompute)
+            continue;
+        auto md = ts.sym.getModule() !is null ? ts.sym.getModule().md : null;
+        if (md !is null && md.id == Id.dcompute && md.packages.length == 1 && md.packages[0] == Id.ldc)
+            return true;
+    }
+    return false;
+}
 }
