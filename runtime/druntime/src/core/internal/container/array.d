@@ -215,6 +215,9 @@ unittest
     {
         // Overflow ary.length.
         auto ary = Array!size_t(cast(size_t*)0xdeadbeef, -1);
+        // The destructor sees an empty array, including when it runs while the
+        // OutOfMemoryError unwinds through nothrow code under -funwind-errors.
+        scope (exit) { ary._ptr = null; ary._length = 0; }
         ary.insertBack(0);
     }
     catch (OutOfMemoryError)
@@ -224,6 +227,7 @@ unittest
     {
         // Overflow requested memory size for common.xrealloc().
         auto ary = Array!size_t(cast(size_t*)0xdeadbeef, -2);
+        scope (exit) { ary._ptr = null; ary._length = 0; }
         ary.insertBack(0);
     }
     catch (OutOfMemoryError)
