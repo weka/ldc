@@ -14,7 +14,7 @@
 
 module dmd.common.file;
 
-import core.stdc.errno : errno;
+import core.stdc.errno : EINTR, errno;
 import core.stdc.stdio : fprintf, remove, rename, stderr;
 import core.stdc.stdlib;
 import core.stdc.string : strerror, strlen, memcpy;
@@ -476,8 +476,15 @@ extern(D) static bool writeFile(const(char)* name, const void[] data) nothrow
         int fd = open(name, O_CREAT | O_WRONLY | O_TRUNC, (6 << 6) | (4 << 3) | 4);
         if (fd == -1)
             goto err;
-        if (.write(fd, data.ptr, data.length) != data.length)
-            goto err2;
+        // One write() may write less than asked: Linux stops at 0x7ffff000 bytes.
+        for (const(void)[] rest = data; rest.length;)
+        {
+            const n = .write(fd, rest.ptr, rest.length);
+            if (n > 0)
+                rest = rest[n .. $];
+            else if (n == 0 || errno != EINTR)
+                goto err2;
+        }
         if (close(fd) == -1)
             goto err;
         return true;
@@ -521,6 +528,33 @@ extern(D) static bool writeFile(const(char)* name, const void[] data) nothrow
     {
         static assert(0);
     }
+}
+
+version (linux) unittest
+{
+    import core.stdc.stdio : snprintf;
+    import core.sys.linux.sys.mman : MAP_ANON, MAP_NORESERVE;
+
+    // More than one write() takes on Linux, so only a looping writeFile writes it all.
+    enum size_t size = 0x8000_0000 + 4096 + 1;
+    void* p = mmap(null, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    assert(p != MAP_FAILED);
+    scope (exit) munmap(p, size);
+    auto data = (cast(ubyte*) p)[0 .. size];
+    data[$ - 1] = 42;
+
+    char[64] name;
+    snprintf(name.ptr, name.length, "/tmp/dmd-writeFile-%d.tmp", getpid());
+    assert(writeFile(name.ptr, data));
+    scope (exit) .remove(name.ptr);
+
+    stat_t st;
+    assert(stat(name.ptr, &st) == 0 && st.st_size == size);
+    const fd = open(name.ptr, O_RDONLY);
+    assert(fd != -1);
+    scope (exit) close(fd);
+    ubyte last;
+    assert(pread(fd, &last, 1, size - 1) == 1 && last == 42);
 }
 
 /// Touch a file to current date
