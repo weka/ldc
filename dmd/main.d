@@ -828,6 +828,12 @@ else
     if (params.makeDeps.doOutput)
         emitMakeDeps(params);
 
+    version (IN_LLVM)
+    {
+        import dmd.ctfecoverage : emitCtfeCoverage;
+        emitCtfeCoverage();
+    }
+
     if (global.warnings)
         errorOnWarning();
 
