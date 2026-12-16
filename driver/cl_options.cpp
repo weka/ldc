@@ -15,6 +15,8 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Target/TargetMachine.h"
 
+extern "C" bool ldc_unwindErrors = false;
+
 namespace opts {
 
 // This vector is filled by parseCommandLine in main.cpp.
@@ -628,6 +630,11 @@ cl::opt<bool>
     fNoExceptions("fno-exceptions", cl::ZeroOrMore,
                   cl::desc("Disable generation of exception stack unwinding "
                            "code, assuming no Exceptions will be thrown"));
+
+static cl::opt<bool, true> fUnwindErrors(
+    "funwind-errors", cl::ZeroOrMore, cl::location(ldc_unwindErrors),
+    cl::desc("Run destructors and scope(exit) cleanups when an Error (e.g. "
+             "RangeError) unwinds through nothrow code"));
 
 cl::opt<bool> fNoModuleInfo("fno-moduleinfo", cl::ZeroOrMore,
                             cl::desc("Disable generation of ModuleInfos"));

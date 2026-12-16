@@ -1227,7 +1227,9 @@ else
                                     f.isnothrow = false;
                             }
 
-                            if (sbody.blockExit(funcdecl, f.isnothrow ? global.errorSink : null) == BE.fallthru)
+                            // -funwind-errors keeps the finally so an Error unwinding through sbody destroys the parameter.
+                            if (sbody.blockExit(funcdecl, f.isnothrow ? global.errorSink : null) == BE.fallthru &&
+                                !(ldc_unwindErrors && global.params.useExceptions))
                                 sbody = new CompoundStatement(Loc.initial, sbody, s);
                             else
                                 sbody = new TryFinallyStatement(Loc.initial, sbody, s);
@@ -1236,6 +1238,25 @@ else
                 }
                 // from this point on all possible 'throwers' are checked
                 funcdecl.nothrowInprocess = false;
+
+                // -funwind-errors: an internal catch of Throwable around a body with cleanups makes the
+                // backend emit `invoke` for its nothrow calls, so an Error they raise runs the cleanups.
+                if (ldc_unwindErrors && global.params.useExceptions && ClassDeclaration.throwable &&
+                    hasComputeAttr(funcdecl.getModule()) == 0 && hasCleanup(sbody))
+                {
+                    Identifier id = Identifier.generateId("__o");
+                    auto ts = new ThrowStatement(funcdecl.loc, new IdentifierExp(funcdecl.loc, id));
+                    ts.internalThrow = true;
+
+                    auto catches = new Catches();
+                    auto ctch = new Catch(funcdecl.loc, getThrowable(), id, ts);
+                    ctch.internalCatch = true;
+                    catches.push(ctch);
+
+                    sbody = new PeelStatement(sbody); // don't redo semantic()
+                    sbody = new TryCatchStatement(funcdecl.loc, sbody, catches);
+                    sbody = sbody.statementSemantic(sc2);
+                }
 
                 if (funcdecl.isSynchronized())
                 {
@@ -1463,7 +1484,11 @@ else
          */
         AggregateDeclaration ad = ctor.isMemberDecl();
         if (!ctor.fbody || !ad || !ad.fieldDtor ||
-            global.params.dtorFields == FeatureState.disabled || !global.params.useExceptions || ctor.type.toTypeFunction.isnothrow)
+            global.params.dtorFields == FeatureState.disabled || !global.params.useExceptions ||
+            // -funwind-errors adds Error cleanup to a nothrow ctor only when the
+            // field destructors are nothrow too, else the ctor itself could throw.
+            (ctor.type.toTypeFunction.isnothrow &&
+             (!ldc_unwindErrors || !ad.fieldDtor.type.toTypeFunction.isnothrow)))
             return visit(cast(FuncDeclaration)ctor);
 
         /* Generate:
@@ -1476,11 +1501,15 @@ else
         auto sexp = new ExpStatement(ctor.loc, ce);
         auto ss = new ScopeStatement(ctor.loc, sexp, ctor.loc);
 
+        // A nothrow ctor only gets here under -funwind-errors: its field
+        // destruction runs on Errors only, so don't hold it to the ctor's attributes.
+        if (ctor.type.toTypeFunction.isnothrow)
+            ce.ignoreAttributes = true;
         // @@@DEPRECATED_2.106@@@
         // Allow negligible attribute violations to allow for a smooth
         // transition. Remove this after the usual deprecation period
         // after 2.106.
-        if (global.params.dtorFields == FeatureState.default_)
+        else if (global.params.dtorFields == FeatureState.default_)
         {
             auto ctf = cast(TypeFunction) ctor.type;
             auto dtf = cast(TypeFunction) ad.fieldDtor.type;
@@ -1519,10 +1548,13 @@ else
              */
             Identifier id = Identifier.generateId("__o");
             auto ts = new ThrowStatement(ctor.loc, new IdentifierExp(ctor.loc, id));
+            // -funwind-errors: destroy the fields on Errors too, rethrowing them as-is
+            ts.internalThrow = ldc_unwindErrors;
             auto handler = new CompoundStatement(ctor.loc, ss, ts);
 
             auto catches = new Catches();
-            auto ctch = new Catch(ctor.loc, getException(), id, handler);
+            auto ctch = new Catch(ctor.loc, ldc_unwindErrors ? getThrowable() : getException(), id, handler);
+            ctch.internalCatch = ldc_unwindErrors;
             catches.push(ctch);
 
             ctor.fbody = new TryCatchStatement(ctor.loc, ctor.fbody, catches);
@@ -1722,4 +1754,34 @@ void semanticTypeInfoMembers(StructDeclaration sd)
     {
         sd.dtor.semantic3(sd.dtor._scope);
     }
+}
+
+// Device-code kind of a module's `@compute` attribute; 0 for host-only code. Defined in gen/uda.cpp.
+extern (C) int hasComputeAttr(Dsymbol sym);
+
+// A statement holds a cleanup when it contains a finally block or declares a variable whose
+// destructor runs when the variable goes out of scope.
+private bool hasCleanup(Statement s)
+{
+    import dmd.foreachvar : foreachExpAndVar, foreachVar;
+    import dmd.sapply : walkPostorder;
+
+    extern (C++) final class TryFinallyFinder : StoppableVisitor
+    {
+        alias visit = typeof(super).visit;
+        override void visit(Statement s) {}
+        override void visit(TryFinallyStatement s) { stop = true; }
+    }
+    scope finder = new TryFinallyFinder();
+    if (walkPostorder(s, finder))
+        return true;
+
+    bool found = false;
+    void checkVar(VarDeclaration v)
+    {
+        if (v !is null && !v.isDataseg() && v.needsScopeDtor())
+            found = true;
+    }
+    foreachExpAndVar(s, (Expression e) { e.foreachVar(&checkVar); }, &checkVar);
+    return found;
 }

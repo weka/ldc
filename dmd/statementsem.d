@@ -3403,8 +3403,10 @@ version (IN_LLVM)
         if (!(global.params.useExceptions && ClassDeclaration.throwable))
             blockexit &= ~BE.throw_;            // don't worry about paths that otherwise may throw
 
-        // Don't care about paths that halt, either
-        if ((blockexit & ~BE.halt) == BE.fallthru)
+        // Don't care about paths that halt, either. Under -funwind-errors any
+        // call may raise an Error, so keep the finally for the unwind path.
+        if ((blockexit & ~BE.halt) == BE.fallthru &&
+            !(ldc_unwindErrors && global.params.useExceptions && ClassDeclaration.throwable))
         {
             result = new CompoundStatement(tfs.loc, tfs._body, tfs.finalbody);
             return;
