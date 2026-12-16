@@ -336,6 +336,8 @@ version (IN_LLVM)
 
     bool outputSourceLocations; // if true, output line tables.
 
+    bool unwindErrors; // -funwind-errors: run cleanups when an Error unwinds through nothrow code
+
     LinkonceTemplates linkonceTemplates; // -linkonce-templates
 
     ulong maxInitSymbolSize        = ulong.max; // error if __initZ symbol exceeds this

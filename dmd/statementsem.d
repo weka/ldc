@@ -3403,8 +3403,14 @@ version (IN_LLVM)
         if (!(global.params.useExceptions && ClassDeclaration.throwable))
             blockexit &= ~BE.throw_;            // don't worry about paths that otherwise may throw
 
+        // Under -funwind-errors any call may raise an Error, so the finally is kept for the unwind path.
+        version (IN_LLVM)
+            const keepFinally = unwindsErrors();
+        else
+            enum keepFinally = false;
+
         // Don't care about paths that halt, either
-        if ((blockexit & ~BE.halt) == BE.fallthru)
+        if ((blockexit & ~BE.halt) == BE.fallthru && !keepFinally)
         {
             result = new CompoundStatement(tfs.loc, tfs._body, tfs.finalbody);
             return;

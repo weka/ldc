@@ -1227,7 +1227,13 @@ else
                                     f.isnothrow = false;
                             }
 
-                            if (sbody.blockExit(funcdecl, f.isnothrow ? global.errorSink : null) == BE.fallthru)
+                            // Whether -funwind-errors destroys the parameter when an Error unwinds through the body.
+                            version (IN_LLVM)
+                                const destroyOnErrors = unwindsErrors();
+                            else
+                                enum destroyOnErrors = false;
+
+                            if (sbody.blockExit(funcdecl, f.isnothrow ? global.errorSink : null) == BE.fallthru && !destroyOnErrors)
                                 sbody = new CompoundStatement(Loc.initial, sbody, s);
                             else
                                 sbody = new TryFinallyStatement(Loc.initial, sbody, s);

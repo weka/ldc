@@ -3428,11 +3428,29 @@ private bool functionParameters(const ref Loc loc, Scope* sc,
         ptrdiff_t lastthrow = -1;   // last argument that may throw
         ptrdiff_t firstdtor = -1;   // first argument that needs destruction
         ptrdiff_t lastdtor  = -1;   // last argument that needs destruction
+        version (IN_LLVM)
+        {
+            // Last argument that may throw an Exception; lastthrow also counts Errors under -funwind-errors.
+            ptrdiff_t lastcanthrow = -1;
+            // Whether the arguments run as function code that an Error can unwind through: not in
+            // typeof or in an aggregate or global initializer, whose temporaries would become fields.
+            const bool argsMayRaiseErrors = unwindsErrors() && sc.func !is null && sc.intypeof == 0;
+        }
         for (ptrdiff_t i = 0; i != nargs; i++)
         {
             Expression arg = (*arguments)[i];
             if (canThrow(arg, sc.func, null))
                 lastthrow = i;
+            version (IN_LLVM)
+            {
+                if (lastthrow == i)
+                    lastcanthrow = i;
+                // Whether the argument binds to a lazy parameter, which the callee evaluates.
+                const bool isLazyArg = i < nparams && tf.parameterList[i].isLazy();
+                // Under -funwind-errors any argument may raise an Error that unwinds through the earlier ones.
+                if (argsMayRaiseErrors && !isLazyArg)
+                    lastthrow = i;
+            }
             if (arg.type.needsDestruction())
             {
                 Parameter p = (i >= nparams ? null : tf.parameterList[i]);
@@ -3454,6 +3472,11 @@ private bool functionParameters(const ref Loc loc, Scope* sc,
         const ptrdiff_t lastPrefix = callerDestroysArgs
             ? lastdtor   // up to last argument requiring destruction
             : lastthrow; // up to last potentially throwing argument
+        version (IN_LLVM)
+        {
+            // Whether an argument that may throw an Exception needs 'eprefix', as it does without -funwind-errors.
+            const bool exceptionsNeedPrefix = firstdtor >= 0 && lastcanthrow >= 0 && (lastcanthrow - firstdtor) > 0;
+        }
 
         /* Problem 3: initialize 'eprefix' by declaring the gate
          */
@@ -3503,7 +3526,36 @@ private bool functionParameters(const ref Loc loc, Scope* sc,
                     (parameter ? parameter.storageClass : tf.parameterList.stc) & (STC.return_ | STC.scope_),
                     needsDtor ? "__pfx" : "__pfy",
                     isRef ? arg.addressOf() : arg);
+                version (IN_LLVM)
+                {
+                    // Whether the temporary exists only so that -funwind-errors destroys it when an Error
+                    // unwinds out of a later argument. The callee destroys it on every other path, so the
+                    // caller's attribute checks and inference leave its destructor out.
+                    const bool dtorOnlyForErrors = !callerDestroysArgs && !(exceptionsNeedPrefix && i <= lastcanthrow);
+                    if (dtorOnlyForErrors)
+                        tmp.storage_class |= STC.nodtor;
+                }
                 tmp.dsymbolSemantic(sc);
+                version (IN_LLVM)
+                {
+                    if (dtorOnlyForErrors)
+                    {
+                        tmp.storage_class &= ~STC.nodtor;
+                        // Scope for the destructor, without the caller's @safe, pure and @nogc checks.
+                        Scope* dtorScope = sc.push();
+                        dtorScope.flags |= SCOPE.debug_;
+                        tmp.edtor = tmp.callScopeDtor(dtorScope);
+                        if (tmp.edtor !is null)
+                        {
+                            tmp.edtor = tmp.edtor.expressionSemantic(dtorScope);
+                            // The destructor call, which the caller's nothrow check and inference skip.
+                            CallExp dtorCall = tmp.edtor.isCallExp();
+                            if (dtorCall !is null)
+                                dtorCall.inDebugStatement = true;
+                        }
+                        dtorScope.pop();
+                    }
+                }
 
                 if (callerDestroysArgs)
                 {
