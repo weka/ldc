@@ -139,6 +139,13 @@ else:
     except OSError:
         pass
 
+# Add "ld_lld" feature if ld.lld is in PATH.
+try:
+    if (subprocess.call(["ld.lld", "--version"], stdout=subprocess.DEVNULL) == 0):
+        config.available_features.add('ld_lld')
+except OSError:
+    pass
+
 config.target_triple = '(unused)'
 
 # test_exec_root: The root path where tests should be run.
