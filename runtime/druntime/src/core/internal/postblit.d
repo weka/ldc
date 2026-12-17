@@ -11,7 +11,7 @@ module core.internal.postblit;
 
 // compiler frontend lowers struct array postblitting to this
 void __ArrayPostblit(T)(T[] a)
-{
+{   version (LDC_UnwindErrors) unwindArrayPostblit(a); else
     foreach (ref T e; a)
         e.__xpostblit();
 }
@@ -245,7 +245,7 @@ package void postblitRecurse(E, size_t n)(ref E[n] arr)
 
     try postblitRecurse(outer);
     catch (FailedPostblitException) {}
-    catch (Exception) assert(false);
+    catch (Exception) assert(false); version (LDC_UnwindErrors) outer.inner1.id = '1'; // the field guard resets the destroyed inner1 to .init
 
     auto postblitRecurseOrder = order;
     order = null;
@@ -261,7 +261,7 @@ package void postblitRecurse(E, size_t n)(ref E[n] arr)
 
     try postblitRecurse(arr);
     catch (FailedPostblitException) {}
-    catch (Exception) assert(false);
+    catch (Exception) assert(false); version (LDC_UnwindErrors) arr[1].inner1.id = '1'; // as above
 
     postblitRecurseOrder = order;
     order = null;
@@ -271,4 +271,26 @@ package void postblitRecurse(E, size_t n)(ref E[n] arr)
     catch (Exception) assert(false);
 
     assert(postblitRecurseOrder == order);
+}
+
+// -funwind-errors support. It is at the end of the module and is reached from a statement appended to
+// an existing line, so that without the flag no line of this module moves.
+version (LDC_UnwindErrors)
+{
+    // Postblits the elements of `a` in order; when a postblit raises, the elements already copied
+    // are destroyed.
+    private void unwindArrayPostblit(T)(T[] a)
+    {
+        import core.internal.destruction : unwindDestroy;
+
+        // The number of elements copied.
+        size_t copied;
+        scope (exit)
+        {
+            if (copied < a.length)
+                unwindDestroy(a[0 .. copied]);
+        }
+        for (; copied < a.length; ++copied)
+            a[copied].__xpostblit();
+    }
 }

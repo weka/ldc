@@ -617,6 +617,9 @@ void initializeArrayLiteral(IRState *p, ArrayLiteralExp *ale,
                 DtoConstSize_t(getTypeAllocSize(constarr->getType())));
     }
   } else {
+    // -funwind-errors: the guards of the elements built so far.
+    std::vector<llvm::Value *> elemGuards;
+
     // Store the elements one by one.
     for (size_t i = 0; i < elemCount; ++i) {
       Expression *rhsExp = indexArrayLiteral(ale, i);
@@ -627,7 +630,18 @@ void initializeArrayLiteral(IRState *p, ArrayLiteralExp *ale,
       // try to construct it in-place
       if (!toInPlaceConstruction(&lhs, rhsExp))
         DtoAssign(ale->loc, &lhs, toElem(rhsExp), EXP::blit);
+
+      if (unwindsErrors()) {
+        if (llvm::Value *guard = pushUnwindGuard(rhsExp->type)) {
+          armUnwindGuard(guard, lhsPtr);
+          elemGuards.push_back(guard);
+        }
+      }
     }
+
+    // The complete literal owns its elements.
+    for (llvm::Value *guard : elemGuards)
+      releaseUnwindGuard(guard);
   }
 }
 

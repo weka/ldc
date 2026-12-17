@@ -68,7 +68,7 @@ Tarr _d_arrayctor(Tarr : T[], T)(return scope Tarr to, scope Tarr from, char* ma
 
     static if (hasElaborateCopyConstructor!T)
     {
-        size_t i;
+        size_t i; version (LDC_UnwindErrors) scope (exit) if (i < to.length) unwindDestroy(to[0 .. i]);
         try
         {
             for (i = 0; i < to.length; i++)
@@ -208,7 +208,7 @@ void _d_arraysetctor(Tarr : T[], T)(scope Tarr p, scope ref T value) @trusted
     version (DigitalMars) pragma(inline, false);
     import core.lifetime : copyEmplace;
 
-    size_t i;
+    size_t i; version (LDC_UnwindErrors) scope (exit) if (i < p.length) unwindDestroy(p[0 .. i]);
     try
     {
         for (i = 0; i < p.length; i++)
@@ -608,3 +608,10 @@ version (D_ProfileGC)
             assert(0, "Cannot create new multi-dimensional array if compiling without support for runtime type information!");
     }
 }
+
+// -funwind-errors: an Error during a copy destroys the elements copied so far. The stock catch of an
+// Exception leaves `i` past the end once it has destroyed them, and a complete copy leaves it at the
+// end, so the cleanup appended to the declaration of `i` runs only while `to[0 .. i]` has no owner.
+// It is at the end of the module so that without the flag no line of this module moves.
+version (LDC_UnwindErrors)
+    private import core.internal.destruction : unwindDestroy;

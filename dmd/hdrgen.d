@@ -763,6 +763,16 @@ private void statementToBuffer(Statement s, ref OutBuffer buf, ref HdrGenState h
 
     void visitTryFinally(TryFinallyStatement s)
     {
+        version (IN_LLVM)
+        {
+            // A try/finally kept by -funwind-errors prints as the sequence it stands for.
+            if (s.keptForUnwind)
+            {
+                s._body.statementToBuffer(buf, hgs);
+                s.finalbody.statementToBuffer(buf, hgs);
+                return;
+            }
+        }
         buf.writestring("try");
         buf.writenl();
         buf.writeByte('{');
