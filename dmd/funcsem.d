@@ -97,6 +97,12 @@ public:
 
     override void visit(TryFinallyStatement s)
     {
+        version (IN_LLVM)
+        {
+            // A try/finally kept by -funwind-errors stands for a sequence, which has no NRVO variable.
+            if (s.keptForUnwind)
+                return StatementRewriteWalker.visit(s);
+        }
         DtorExpStatement des;
         if (fd.isNRVO() && s.finalbody && (des = s.finalbody.isDtorExpStatement()) !is null &&
             fd.nrvo_var == des.var)

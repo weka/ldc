@@ -634,6 +634,11 @@ cl::opt<bool>
                   cl::desc("Disable generation of exception stack unwinding "
                            "code, assuming no Exceptions will be thrown"));
 
+static cl::opt<bool, true> fUnwindErrors(
+    "funwind-errors", cl::ZeroOrMore, cl::location(global.params.unwindErrors),
+    cl::desc("Run every cleanup (destructors, scope(exit), finally) when a "
+             "Throwable, including an Error, unwinds through nothrow code"));
+
 cl::opt<bool> fNoModuleInfo("fno-moduleinfo", cl::ZeroOrMore,
                             cl::desc("Disable generation of ModuleInfos"));
 

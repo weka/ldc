@@ -211,6 +211,16 @@ extern (C++) abstract class Statement : ASTNode
             {
             }
 
+            version (IN_LLVM)
+            {
+                // A try/finally kept by -funwind-errors has code as the sequence it stands for.
+                override void visit(TryFinallyStatement s)
+                {
+                    if (!s.keptForUnwind)
+                        stop = true;
+                }
+            }
+
             override void visit(ScopeStatement s)
             {
             }
@@ -1574,6 +1584,12 @@ extern (C++) final class TryFinallyStatement : Statement
 
     Statement tryBody;   /// set to enclosing TryCatchStatement or TryFinallyStatement if in _body portion
     bool bodyFallsThru;  /// true if _body falls through to finally
+    version (IN_LLVM)
+    {
+        // Set when -funwind-errors keeps a try/finally that is otherwise the sequence `_body; finalbody`;
+        // front-end analyses read it as that sequence.
+        bool keptForUnwind;
+    }
 
     extern (D) this(const ref Loc loc, Statement _body, Statement finalbody) @safe
     {

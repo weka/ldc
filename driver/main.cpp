@@ -1020,6 +1020,8 @@ void registerPredefinedVersions() {
       VersionCondition::addPredefinedGlobalIdent("D_ModuleInfo");
     if (global.params.useExceptions)
       VersionCondition::addPredefinedGlobalIdent("D_Exceptions");
+    if (global.params.useExceptions && global.params.unwindErrors)
+      VersionCondition::addPredefinedGlobalIdent("LDC_UnwindErrors");
     if (global.params.useTypeInfo)
       VersionCondition::addPredefinedGlobalIdent("D_TypeInfo");
   }
@@ -1216,6 +1218,31 @@ int cppmain() {
 
   llvm::Triple *triple = new llvm::Triple(gTargetMachine->getTargetTriple());
   global.params.targetTriple = triple;
+
+  if (global.params.unwindErrors) {
+    if (!global.params.useExceptions) {
+      error(Loc(),
+            "`-funwind-errors` cannot be combined with `-fno-exceptions`");
+    }
+#if LDC_LLVM_SUPPORTED_TARGET_SPIRV || LDC_LLVM_SUPPORTED_TARGET_NVPTX
+    if (!dcomputeTargets.empty()) {
+      error(Loc(),
+            "`-funwind-errors` cannot be combined with `-mdcompute-targets`");
+    }
+#endif
+    if (triple->isWindowsMSVCEnvironment()) {
+      error(Loc(), "`-funwind-errors` is not supported for targets with MSVC "
+                   "exception handling");
+    }
+    // The guards pass an extern(D) destructor to a C function pointer, and
+    // the two conventions pass `this` differently on 32-bit x86.
+    if (triple->getArch() == llvm::Triple::x86) {
+      error(Loc(), "`-funwind-errors` is not supported for 32-bit x86 targets");
+    }
+    if (global.errors) {
+      fatal();
+    }
+  }
 
   global.params.dwarfVersion = gTargetMachine->Options.MCOptions.DwarfVersion;
 
