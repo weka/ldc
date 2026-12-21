@@ -557,6 +557,21 @@ macro(compile_phobos2 d_flags lib_suffix path_suffix emit_bc all_at_once single_
        ${outlist_o}
        ${outlist_bc}
     )
+    # The D flags of this Phobos, as a list variable.
+    set(phobos2_d_flags "${d_flags}")
+    # The -funwind-errors marker of Phobos, which lives outside the Phobos submodule.
+    if("-funwind-errors" IN_LIST phobos2_d_flags)
+        dc("${PROJECT_SOURCE_DIR}/phobos_unwind_errors.d"
+           "${PROJECT_SOURCE_DIR}"
+           "-conf=;${d_flags};${PHOBOS2_EXTRA_FLAGS};-I${RUNTIME_DIR}/src"
+           "${PROJECT_BINARY_DIR}/objects${target_suffix}"
+           "${emit_bc}"
+           "${all_at_once}"
+           ""
+           ${outlist_o}
+           ${outlist_bc}
+        )
+    endif()
 endmacro()
 
 # Define an optional 'D' CMake linker language for the static runtime libs,
