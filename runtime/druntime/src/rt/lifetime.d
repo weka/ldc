@@ -1319,7 +1319,7 @@ extern (C) void rt_finalize2(void* p, bool det = true, bool resetMemory = true) 
     {
         if (det || collectHandler is null || collectHandler(cast(Object) p))
         {
-            auto c = *pc;
+            auto c = *pc; version (LDC_UnwindErrors) scope (exit) if (c !is null) callBaseDestructors(c, cast(Object) p);
             do
             {
                 if (c.destructor)
@@ -2604,5 +2604,26 @@ unittest
     foreach (ref s; test14126)
     {
         s.thisptr = &s;
+    }
+}
+
+// -funwind-errors: when a class destructor raises in rt_finalize2, `c` is its class and the base
+// classes' destructors still run, through the cleanup appended to the declaration of `c`. It is at
+// the end of the module so that without the flag no line of this module moves.
+version (LDC_UnwindErrors)
+{
+    // Calls the destructors of the base classes of `c` on `o`, the most derived first; when one
+    // raises, the destructors of its own base classes still run.
+    private void callBaseDestructors(ClassInfo c, Object o)
+    {
+        for (c = c.base; c !is null; c = c.base)
+        {
+            if (c.destructor)
+            {
+                scope (exit) callBaseDestructors(c, o);
+                (cast(fp_t) c.destructor)(o);
+                return;
+            }
+        }
     }
 }

@@ -265,6 +265,10 @@ bool isReplacedByFieldUnwindGuards(TryCatchStatement *stmt);
 // and returns true. Returns false for any other function.
 bool emitUnwindProtectedDtorChain(FuncDeclaration *fd);
 
+// Makes the module reference the markers that only a druntime, and a Phobos
+// when the module imports it, built with -funwind-errors define.
+void emitUnwindErrorsMarkers(Module *m);
+
 Type *stripModifiers(Type *type, bool transitive = false);
 
 void printLabelName(std::ostream &target, const char *func_mangle,

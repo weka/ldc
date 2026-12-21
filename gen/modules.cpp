@@ -470,6 +470,10 @@ void codegenModule(IRState *irs, Module *m) {
     registerModuleInfo(m);
   }
 
+  if (m->filetype != FileType::c) {
+    emitUnwindErrorsMarkers(m);
+  }
+
   if (m->d_cover_valid) {
     addCoverageAnalysisInitializer(m);
   }

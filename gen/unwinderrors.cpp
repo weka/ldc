@@ -18,6 +18,8 @@
 #include "dmd/errors.h"
 #include "dmd/expression.h"
 #include "dmd/id.h"
+#include "dmd/identifier.h"
+#include "dmd/module.h"
 #include "dmd/statement.h"
 #include "gen/funcgenstate.h"
 #include "gen/irstate.h"
@@ -27,6 +29,7 @@
 #include "ir/iraggr.h"
 #include "ir/irfunction.h"
 #include <algorithm>
+#include <cstring>
 
 namespace {
 // The struct whose destructor guards a value of `type`, with the number of
@@ -208,6 +211,60 @@ bool isFieldPostblitCopy(Expression *e) {
           ce->f->ident == Id::__ArrayPostblit);
 }
 
+// References the marker `name` so that linking any object built from the
+// module fails when no runtime built with -funwind-errors defines it.
+void referenceUnwindErrorsMarker(const char *name) {
+  const std::string irName = getIRMangledVarName(name, LINK::c);
+  llvm::GlobalVariable *marker = gIR->module.getNamedGlobal(irName);
+  if (!marker) {
+    marker = declareGlobal(Loc(), gIR->module,
+                           LLType::getInt8Ty(gIR->context()), irName,
+                           /*isConstant=*/false, /*isThreadLocal=*/false,
+                           /*useDLLImport=*/false);
+  }
+  auto ref = new llvm::GlobalVariable(
+      gIR->module, getVoidPtrType(), /*isConstant=*/true,
+      llvm::GlobalValue::InternalLinkage, marker, std::string(name) + ".ref");
+  gIR->usedArray.push_back(ref);
+
+  // On ELF, llvm.used only retains `ref` in the partition that holds
+  // llvm.used itself, so a linker splitting full LTO into partitions can drop
+  // `ref` under --gc-sections. A reference in a section flagged as retained
+  // (SHF_GNU_RETAIN) keeps the check in every partition.
+  const auto &triple = *global.params.targetTriple;
+  if (triple.isOSBinFormatELF()) {
+    const bool is64BitPointer =
+        gIR->module.getDataLayout().getPointerSize() == 8;
+    gIR->module.appendModuleInlineAsm(
+        (llvm::Twine(".pushsection .data.rel.ro.") + name +
+         ".retain,\"awR\",%progbits\n.p2align " +
+         (is64BitPointer ? "3" : "2") + "\n" +
+         (is64BitPointer ? ".quad " : ".long ") + name + "\n.popsection")
+            .str());
+  }
+}
+
+// Whether the module imports a module of the `std` or `etc.c` package, the
+// packages Phobos ships; druntime ships the rest of `etc`.
+bool importsPhobos(Module *m) {
+  for (Module *imported : m->aimports) {
+    // The outermost package of the imported module, and its child on the way
+    // to the module (the module itself when it sits in the outermost one).
+    Dsymbol *root = imported;
+    Dsymbol *child = nullptr;
+    while (root->parent) {
+      child = root;
+      root = root->parent;
+    }
+    const char *package = root->ident->toChars();
+    if (strcmp(package, "std") == 0)
+      return true;
+    if (strcmp(package, "etc") == 0 && child != nullptr &&
+        strcmp(child->ident->toChars(), "c") == 0)
+      return true;
+  }
+  return false;
+}
 } // anonymous namespace
 
 llvm::Value *pushUnwindGuard(Type *type) {
@@ -400,4 +457,14 @@ bool emitUnwindProtectedDtorChain(FuncDeclaration *fd) {
 
   emitProtectedSequence(parts);
   return true;
+}
+
+void emitUnwindErrorsMarkers(Module *m) {
+  if (!unwindsErrors())
+    return;
+  referenceUnwindErrorsMarker("_d_unwind_errors_druntime");
+  // Not unconditional: druntime objects would then need Phobos, and druntime
+  // links its own test runner without it.
+  if (importsPhobos(m))
+    referenceUnwindErrorsMarker("_d_unwind_errors_phobos");
 }
