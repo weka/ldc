@@ -160,6 +160,25 @@ private:
   llvm::DenseMap<Statement *, llvm::BasicBlock *> targetBBs;
 };
 
+// The -funwind-errors guards of the fields that a constructor or postblit
+// builds.
+struct UnwindFieldGuards {
+  // The guard slot and the address of each guarded field, in declaration
+  // order.
+  std::vector<std::pair<llvm::Value *, llvm::Value *>> fields;
+
+  // Set when the function is a generated field-wise postblit.
+  bool isFieldPostblit = false;
+
+  // For a generated field-wise postblit: for each field it copies, in copy
+  // order, the index of its guard in `fields`, or -1 when it has none.
+  std::vector<ptrdiff_t> copiedFields;
+
+  // The number of field copies of a generated field-wise postblit emitted so
+  // far.
+  size_t copiesEmitted = 0;
+};
+
 /// The "global" transitory state necessary for emitting the body of a certain
 /// function.
 ///
@@ -199,6 +218,10 @@ public:
   /// A stack slot containing the return value, for functions that return by
   /// value.
   llvm::AllocaInst *retValSlot = nullptr;
+
+  // The -funwind-errors guards of the fields this function builds; empty
+  // unless it is a constructor or postblit that guards them.
+  UnwindFieldGuards unwindFieldGuards;
 
   /// Emits a call or invoke to the given callee, depending on whether there
   /// are catches/cleanups active or not.

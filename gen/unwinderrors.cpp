@@ -15,7 +15,10 @@
 
 #include "dmd/aggregate.h"
 #include "dmd/declaration.h"
+#include "dmd/errors.h"
 #include "dmd/expression.h"
+#include "dmd/id.h"
+#include "dmd/statement.h"
 #include "gen/funcgenstate.h"
 #include "gen/irstate.h"
 #include "gen/llvmhelpers.h"
@@ -79,6 +82,26 @@ llvm::Value *pushStructUnwindGuard(StructDeclaration *sd, uint64_t count,
   return slot;
 }
 
+// The image a field guard resets `field` of `ad` from: null when the field's
+// initial bytes are all zeros, else the field's bytes in the init symbol of
+// `ad`, which hold the field's own initializer. Unlike the field type's init
+// symbol, that one is linked anyway: a class's through its ClassInfo, and a
+// struct's, usually, by the code that initializes a value before its
+// constructor or postblit runs. A `= void` field is reset to zeros, LDC's
+// image for a void initializer, i.e. its state before the constructor ran.
+llvm::Constant *fieldInitImage(AggregateDeclaration *ad,
+                               VarDeclaration *field, StructDeclaration *sd) {
+  LLType *const ptrTy = getVoidPtrType();
+  const bool fieldIsZeroInit = !field->_init && sd->zeroInit();
+  StructDeclaration *const enclosingStruct = ad->isStructDeclaration();
+  if (fieldIsZeroInit || (enclosingStruct && enclosingStruct->zeroInit()))
+    return getNullPtr(ptrTy);
+  DtoResolveDsymbol(ad);
+  return llvm::ConstantExpr::getGetElementPtr(
+      getI8Type(), getIrAggr(ad)->getInitSymbol(),
+      DtoConstSize_t(field->offset), /*InBounds=*/true);
+}
+
 // Whether the front-end destructor of a temporary is `__gate || dtor`, which
 // it builds for an argument before one that may throw an Exception; the gate
 // is a compiler-generated bool temporary.
@@ -90,6 +113,32 @@ bool hasGatedDtor(VarDeclaration *vd) {
   VarDeclaration *gate = gateExp ? gateExp->var->isVarDeclaration() : nullptr;
   return gate && (gate->storage_class & STCtemp) &&
          gate->type->ty == TY::Tbool;
+}
+
+// The address of the object that the current constructor or postblit builds.
+LLValue *thisObject(AggregateDeclaration *ad) {
+  LLValue *const thisArg = gIR->func()->thisArg;
+  // A class reference is stored in a stack slot, a struct is passed by
+  // reference.
+  return ad->isClassDeclaration() ? DtoLoad(getVoidPtrType(), thisArg)
+                                  : thisArg;
+}
+
+// Whether the field-wise postblit copies `field`, as `buildPostBlit` decides.
+bool isCopiedByFieldPostblit(VarDeclaration *field) {
+  if ((field->storage_class & STCref) || field->overlapped())
+    return false;
+  auto ts = field->type->baseElemOf()->isTypeStruct();
+  return ts && ts->sym->postblit && field->type->size() > 0;
+}
+
+// Whether `e` is a field copy of a generated field-wise postblit: a call of a
+// field's postblit or of `__ArrayPostblit`, as `buildPostBlit` emits them.
+bool isFieldPostblitCopy(Expression *e) {
+  auto ce = e->isCallExp();
+  return ce && ce->f &&
+         (ce->f->isPostBlitDeclaration() ||
+          ce->f->ident == Id::__ArrayPostblit);
 }
 
 } // anonymous namespace
@@ -145,4 +194,120 @@ llvm::Value *pushArgumentUnwindGuard(Parameter *formalParam,
       (formalParam->storageClass & STClazy))
     return nullptr;
   return pushTakenOverUnwindGuard(argexp, argval);
+}
+
+bool isUnwindDelegatingCtorCall(CallExp *e) {
+  if (!unwindsErrors() || !e->f || !e->f->isCtorDeclaration())
+    return false;
+  FuncDeclaration *caller = gIR->func()->decl;
+  if (!caller->isCtorDeclaration() || caller->isThis() != e->f->isThis())
+    return false;
+  auto dve = e->e1->isDotVarExp();
+  return dve && dve->e1->op == EXP::this_;
+}
+
+void pushFieldUnwindGuards(FuncDeclaration *fd, TryFinallyStatement *scope) {
+  if (!unwindsErrors() || scope != fd->unwindParamCleanup)
+    return;
+  PostBlitDeclaration *const postblit = fd->isPostBlitDeclaration();
+  const bool isFieldPostblit =
+      postblit && fd->isGenerated() && fd->ident == Id::__fieldPostblit;
+  const bool isUserPostblit = postblit && !fd->isGenerated();
+  if (!fd->isCtorDeclaration() && !isUserPostblit && !isFieldPostblit)
+    return;
+  // Like the stock constructor cleanup, -revert=dtorfields leaves a
+  // constructor's fields alone.
+  if (fd->isCtorDeclaration() &&
+      global.params.dtorFields == FeatureState::disabled)
+    return;
+  AggregateDeclaration *ad = fd->isMemberDecl();
+  if (!ad || !ad->fieldDtor || (ad->fieldDtor->storage_class & STCdisable))
+    return;
+
+  auto &state = gIR->funcGen().unwindFieldGuards;
+  LLValue *const object = thisObject(ad);
+  // Pushed in declaration order, so a landing pad runs them in reverse.
+  for (VarDeclaration *field : ad->fields) {
+    if ((field->storage_class & STCref) || field->overlapped())
+      continue;
+    const bool isCopied = isFieldPostblit && isCopiedByFieldPostblit(field);
+    // __fieldPostblit guards only the fields it copies, the set the stock
+    // scope(failure) handlers destroy.
+    if (isFieldPostblit && !isCopied)
+      continue;
+    uint64_t count = 0;
+    StructDeclaration *const sd = guardedStruct(field->type, count);
+    llvm::Value *slot = nullptr;
+    if (sd) {
+      DtoResolveStruct(sd);
+      // The initial values of a static array's elements lie one after another.
+      slot = pushStructUnwindGuard(sd, count, fieldInitImage(ad, field, sd),
+                                   /*initStride=*/sd->type->size());
+    }
+    const ptrdiff_t guardIndex =
+        slot ? static_cast<ptrdiff_t>(state.fields.size()) : -1;
+    if (isCopied)
+      state.copiedFields.push_back(guardIndex);
+    if (!slot)
+      continue;
+    LLValue *const addr = DtoLVal(DtoIndexAggregate(object, ad, field));
+    state.fields.emplace_back(slot, addr);
+    if (!isCopied)
+      armUnwindGuard(slot, addr);
+  }
+  state.isFieldPostblit = isFieldPostblit && !state.fields.empty();
+}
+
+void armCopiedFieldUnwindGuard(Expression *e) {
+  // Other statements, such as the invariant call, copy no field.
+  if (!isFieldPostblitCopy(e))
+    return;
+  auto &state = gIR->funcGen().unwindFieldGuards;
+  if (state.copiesEmitted >= state.copiedFields.size()) {
+    error(gIR->func()->decl->loc,
+          "internal error: `-funwind-errors` found more field copies than "
+          "fields in `%s`",
+          gIR->func()->decl->toPrettyChars());
+    fatal();
+  }
+  const ptrdiff_t guardIndex = state.copiedFields[state.copiesEmitted++];
+  if (guardIndex >= 0) {
+    const auto &guard = state.fields[guardIndex];
+    armUnwindGuard(guard.first, guard.second);
+  }
+}
+
+void checkFieldUnwindGuards(FuncDeclaration *fd) {
+  const auto &state = gIR->funcGen().unwindFieldGuards;
+  if (state.isFieldPostblit &&
+      state.copiesEmitted != state.copiedFields.size()) {
+    error(fd->loc,
+          "internal error: `-funwind-errors` expected %llu field copies in "
+          "`%s`, found %llu",
+          static_cast<unsigned long long>(state.copiedFields.size()),
+          fd->toPrettyChars(),
+          static_cast<unsigned long long>(state.copiesEmitted));
+    fatal();
+  }
+}
+
+void releaseFieldUnwindGuards() {
+  for (const auto &guard : gIR->funcGen().unwindFieldGuards.fields)
+    releaseUnwindGuard(guard.first);
+}
+
+void armFieldUnwindGuards() {
+  for (const auto &guard : gIR->funcGen().unwindFieldGuards.fields)
+    armUnwindGuard(guard.first, guard.second);
+}
+
+bool isReplacedByFieldUnwindGuards(TryCatchStatement *stmt) {
+  const auto &state = gIR->funcGen().unwindFieldGuards;
+  if (state.fields.empty())
+    return false;
+  for (Catch *c : *stmt->catches) {
+    if (!c->isCtorFieldCleanup && !(state.isFieldPostblit && c->internalCatch))
+      return false;
+  }
+  return true;
 }
