@@ -873,7 +873,8 @@ static LLValue *DtoCallableValue(DValue *fn) {
 
 // FIXME: this function is a mess !
 DValue *DtoCallFunction(const Loc &loc, Type *resulttype, DValue *fnval,
-                        Expressions *arguments, LLValue *sretPointer) {
+                        Expressions *arguments, LLValue *sretPointer,
+                        bool isDelegatingCtorCall) {
   IF_LOG Logger::println("DtoCallFunction()");
   LOG_SCOPE
 
@@ -949,13 +950,19 @@ DValue *DtoCallFunction(const Loc &loc, Type *resulttype, DValue *fnval,
     callable = DtoBitCast(callable, t);
   }
 
-  // The callee owns its arguments.
+  // The callee owns its arguments, and a delegating constructor builds the
+  // fields itself.
   for (llvm::Value *guard : argGuards)
     releaseUnwindGuard(guard);
+  if (isDelegatingCtorCall)
+    releaseFieldUnwindGuards();
 
   // call the function
   llvm::CallBase *call = gIR->funcGen().callOrInvoke(callable, callableTy, args,
                                                      "", tf->isnothrow());
+
+  if (isDelegatingCtorCall)
+    armFieldUnwindGuards();
 
   // PGO: Insert instrumentation or attach profile metadata at indirect call
   // sites.

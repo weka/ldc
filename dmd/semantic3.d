@@ -1247,6 +1247,14 @@ else
                             }
                             else
                                 sbody = new TryFinallyStatement(Loc.initial, sbody, s);
+
+                            version (IN_LLVM)
+                            {
+                                // With -funwind-errors, record the first, innermost, parameter
+                                // cleanup: codegen guards a constructor's fields inside it.
+                                if (unwindsErrors() && !funcdecl.unwindParamCleanup)
+                                    funcdecl.unwindParamCleanup = sbody.isTryFinallyStatement();
+                            }
                         }
                     }
                 }
@@ -1539,6 +1547,8 @@ else
 
             auto catches = new Catches();
             auto ctch = new Catch(ctor.loc, getException(), id, handler);
+            version (IN_LLVM)
+                ctch.isCtorFieldCleanup = true;
             catches.push(ctch);
 
             ctor.fbody = new TryCatchStatement(ctor.loc, ctor.fbody, catches);

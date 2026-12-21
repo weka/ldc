@@ -205,7 +205,8 @@ bool DtoLowerMagicIntrinsic(IRState *p, FuncDeclaration *fndecl, CallExp *e,
 
 ///
 DValue *DtoCallFunction(const Loc &loc, Type *resulttype, DValue *fnval,
-                        Expressions *arguments, LLValue *sretPointer = nullptr);
+                        Expressions *arguments, LLValue *sretPointer = nullptr,
+                        bool isDelegatingCtorCall = false);
 
 // -funwind-errors code generation (gen/unwinderrors.cpp). An unwind guard
 // destroys a value that is built but not yet owned when a Throwable unwinds
@@ -232,6 +233,32 @@ llvm::Value *pushTakenOverUnwindGuard(Expression *exp, DValue *val);
 // ref, out, lazy or variadic argument.
 llvm::Value *pushArgumentUnwindGuard(Parameter *formalParam,
                                      Expression *argexp, DValue *argval);
+
+// Whether `e` calls another constructor of the aggregate that the current
+// constructor builds, on the same object, under -funwind-errors.
+bool isUnwindDelegatingCtorCall(CallExp *e);
+
+// Pushes the field guards of a constructor, copy constructor, user-written
+// postblit or generated field-wise postblit when codegen enters `scope`: the
+// innermost parameter cleanup that wraps the body when the function has one,
+// as the stock field cleanup sits inside it, else the function itself (null).
+void pushFieldUnwindGuards(FuncDeclaration *fd, TryFinallyStatement *scope);
+
+// Arms the guard of the next field that a generated field-wise postblit has
+// copied, when the statement expression `e` is that field's copy.
+void armCopiedFieldUnwindGuard(Expression *e);
+
+// Stops with an error when a generated field-wise postblit copied a different
+// number of fields than its guards expect.
+void checkFieldUnwindGuards(FuncDeclaration *fd);
+
+// Releases or re-arms all field guards of the current function.
+void releaseFieldUnwindGuards();
+void armFieldUnwindGuards();
+
+// Whether `stmt` is a stock handler that destroys the fields of a constructor
+// or postblit and rethrows, which the current function's field guards replace.
+bool isReplacedByFieldUnwindGuards(TryCatchStatement *stmt);
 
 Type *stripModifiers(Type *type, bool transitive = false);
 

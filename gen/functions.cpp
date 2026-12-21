@@ -1323,11 +1323,14 @@ void DtoDefineFunction(FuncDeclaration *fd, bool linkageAvailableExternally) {
     }
   }
 
+  pushFieldUnwindGuards(fd, nullptr);
+
   funcGen.pgo.emitCounterIncrement(fd->fbody);
   funcGen.pgo.setCurrentStmt(fd->fbody);
 
   // output function body
   Statement_toIR(fd->fbody, gIR);
+  checkFieldUnwindGuards(fd);
 
   // Emit the cleanup blocks (e.g. va_end and function tracing)
   if (!funcGen.scopes.empty()) {
