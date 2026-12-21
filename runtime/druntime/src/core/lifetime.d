@@ -1289,7 +1289,7 @@ void copyEmplace(S, T)(ref S source, ref T target) @system
     {
         static if (hasElaborateCopyConstructor!E)
         {
-            size_t i;
+            size_t i; version (LDC_UnwindErrors) scope (exit) if (i < n) unwindDestroy(target[0 .. i]);
             try
             {
                 for (i = 0; i < n; i++)
@@ -3011,3 +3011,11 @@ template TypeInfoSize(T)
     import core.internal.traits : hasElaborateDestructor;
     enum TypeInfoSize = (is (T == struct) && hasElaborateDestructor!T) ? size_t.sizeof : 0;
 }
+
+// -funwind-errors: an Error during the copy of a static array in copyEmplace destroys the elements
+// copied so far. The stock catch of an Exception leaves `i` past the end once it has destroyed them,
+// and a complete copy leaves it at the end, so the cleanup appended to the declaration of `i` runs
+// only while `target[0 .. i]` has no owner. It is at the end of the module so that without the flag
+// no line of this module moves.
+version (LDC_UnwindErrors)
+    private import core.internal.destruction : unwindDestroy;
