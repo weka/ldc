@@ -518,7 +518,15 @@ macro(compile_druntime d_flags lib_suffix path_suffix emit_bc all_at_once single
     else()
         set(single_obj_name "")
     endif()
-    dc("${DRUNTIME_D}"
+    # The D flags of this druntime, as a list variable.
+    set(druntime_d_flags "${d_flags}")
+    # The druntime modules to compile: rt/unwind_errors.d only with
+    # -funwind-errors, as it is empty without it.
+    set(druntime_d_files ${DRUNTIME_D})
+    if(NOT "-funwind-errors" IN_LIST druntime_d_flags)
+        list(REMOVE_ITEM druntime_d_files ${RUNTIME_DIR}/src/rt/unwind_errors.d)
+    endif()
+    dc("${druntime_d_files}"
        "${RUNTIME_DIR}/src"
        "-conf=;${d_flags};${DRUNTIME_EXTRA_FLAGS};-I${RUNTIME_DIR}/src;-I${LDC_BUILD_IMPORT_DIR}"
        "${PROJECT_BINARY_DIR}/objects${target_suffix}"
@@ -1067,8 +1075,8 @@ endmacro()
 
 function(add_tests d_files runner target_suffix)
     foreach(file ${d_files})
-        # skip rt.dso (no ModuleInfo)
-        if(NOT "${file}" MATCHES "druntime/src/rt/dso.d")
+        # skip rt.dso and rt.unwind_errors (no ModuleInfo)
+        if(NOT "${file}" MATCHES "druntime/src/rt/(dso|unwind_errors).d")
             file_to_module_name(${file} module)
             add_test(NAME "${module}${target_suffix}"
                 WORKING_DIRECTORY "${PROJECT_BINARY_DIR}"

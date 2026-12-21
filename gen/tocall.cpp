@@ -80,7 +80,8 @@ TypeFunction *DtoTypeFunction(DValue *fnval) {
 static void addExplicitArguments(std::vector<LLValue *> &args, AttrSet &attrs,
                                  IrFuncTy &irFty, LLFunctionType *calleeType,
                                  Expressions &argexps,
-                                 Parameters *formalParams) {
+                                 Parameters *formalParams,
+                                 std::vector<llvm::Value *> &argGuards) {
   // Number of arguments added to the LLVM type that are implicit on the
   // frontend side of things (this, context pointers, etc.)
   const size_t implicitLLArgCount = args.size();
@@ -129,6 +130,11 @@ static void addExplicitArguments(std::vector<LLValue *> &args, AttrSet &attrs,
   args.resize(implicitLLArgCount + explicitLLArgCount,
               static_cast<llvm::Value *>(nullptr));
 
+  // -funwind-errors: an argument the callee takes over is destroyed when a
+  // later argument raises.
+  const bool guardsArguments =
+      unwindsErrors() && target.isCalleeDestroyingArgs(irFty.type);
+
   size_t dArgIndex = 0;
   for (size_t i = 0; i < explicitLLArgCount; ++i, ++dArgIndex) {
     const bool isVararg = (i >= formalLLArgCount);
@@ -167,6 +173,11 @@ static void addExplicitArguments(std::vector<LLValue *> &args, AttrSet &attrs,
             isLValueExp = false;
         }
       }
+    }
+    if (guardsArguments) {
+      if (llvm::Value *guard =
+              pushArgumentUnwindGuard(formalParam, argexp, dval))
+        argGuards.push_back(guard);
     }
     llvm::Value *llVal = irFty.putArg(*irArg, dval, isLValueExp,
                                       dArgIndex == explicitDArgCount - 1);
@@ -923,9 +934,11 @@ DValue *DtoCallFunction(const Loc &loc, Type *resulttype, DValue *fnval,
     // Logger::cout() << "LLVM functype: " << *callable->getType() << '\n';
   }
 
+  // The -funwind-errors guards of the arguments the callee takes over.
+  std::vector<llvm::Value *> argGuards;
   if (arguments) {
     addExplicitArguments(args, attrs, irFty, callableTy, *arguments,
-                         tf->parameterList.parameters);
+                         tf->parameterList.parameters, argGuards);
   }
 
   if (irFty.arg_objcSelector) {
@@ -935,6 +948,10 @@ DValue *DtoCallFunction(const Loc &loc, Type *resulttype, DValue *fnval,
     callable = getRuntimeFunction(loc, gIR->module, msgSend);
     callable = DtoBitCast(callable, t);
   }
+
+  // The callee owns its arguments.
+  for (llvm::Value *guard : argGuards)
+    releaseUnwindGuard(guard);
 
   // call the function
   llvm::CallBase *call = gIR->funcGen().callOrInvoke(callable, callableTy, args,
