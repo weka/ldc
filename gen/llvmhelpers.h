@@ -260,6 +260,11 @@ void armFieldUnwindGuards();
 // or postblit and rethrows, which the current function's field guards replace.
 bool isReplacedByFieldUnwindGuards(TryCatchStatement *stmt);
 
+// Emits the body of a generated destructor chain (`__fieldDtor`,
+// `__aggrDtor`) so that each destructor runs even when an earlier one raises,
+// and returns true. Returns false for any other function.
+bool emitUnwindProtectedDtorChain(FuncDeclaration *fd);
+
 Type *stripModifiers(Type *type, bool transitive = false);
 
 void printLabelName(std::ostream &target, const char *func_mangle,

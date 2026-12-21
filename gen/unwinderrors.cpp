@@ -26,6 +26,7 @@
 #include "gen/tollvm.h"
 #include "ir/iraggr.h"
 #include "ir/irfunction.h"
+#include <algorithm>
 
 namespace {
 // The struct whose destructor guards a value of `type`, with the number of
@@ -122,6 +123,72 @@ LLValue *thisObject(AggregateDeclaration *ad) {
   // reference.
   return ad->isClassDeclaration() ? DtoLoad(getVoidPtrType(), thisArg)
                                   : thisArg;
+}
+
+// Collects the parts of a comma expression, in evaluation order.
+void collectCommaParts(Expression *e, std::vector<Expression *> &parts) {
+  if (auto ce = e->isCommaExp()) {
+    collectCommaParts(ce->e1, parts);
+    collectCommaParts(ce->e2, parts);
+  } else {
+    parts.push_back(e);
+  }
+}
+
+// Collects, in order, the calls of a generated destructor's body: the comma
+// expression of destructor calls, preceded by the invariant call when
+// invariants are on. The front end wraps them in compound and scope statements
+// and may end the body with an empty return. Returns false when the body holds
+// anything else.
+bool collectDtorChainParts(Statement *s, std::vector<Expression *> &parts) {
+  if (!s)
+    return true;
+  if (auto cs = s->isCompoundStatement()) {
+    for (Statement *sub : *cs->statements) {
+      if (!collectDtorChainParts(sub, parts))
+        return false;
+    }
+    return true;
+  }
+  if (auto ss = s->isScopeStatement())
+    return collectDtorChainParts(ss->statement, parts);
+  if (auto rs = s->isReturnStatement())
+    return rs->exp == nullptr;
+  if (auto es = s->isExpStatement()) {
+    if (!es->exp)
+      return false;
+    collectCommaParts(es->exp, parts);
+    return true;
+  }
+  return false;
+}
+
+// Emits `parts` in order so that every part runs even when an earlier one
+// raises: `try { a } finally { try { b } finally { c } }`.
+void emitProtectedSequence(llvm::ArrayRef<Expression *> parts) {
+  IRState &irs = *gIR;
+  if (parts.size() == 1) {
+    delete toElemDtor(parts.front());
+    return;
+  }
+
+  auto &scopes = irs.funcGen().scopes;
+  const CleanupCursor cleanupBefore = scopes.currentCleanupScope();
+  {
+    // The rest of the sequence is the cleanup of the first part.
+    llvm::BasicBlock *restBB = irs.insertBB("dtorchain.rest");
+    const auto savedInsertPoint = irs.saveInsertPoint();
+    irs.ir->SetInsertPoint(restBB);
+    emitProtectedSequence(parts.drop_front());
+    scopes.pushCleanup(restBB, irs.scopebb());
+  }
+
+  delete toElemDtor(parts.front());
+
+  llvm::BasicBlock *successBB = irs.insertBB("dtorchain.success");
+  scopes.runCleanups(cleanupBefore, successBB);
+  scopes.popCleanups(cleanupBefore);
+  irs.ir->SetInsertPoint(successBB);
 }
 
 // Whether the field-wise postblit copies `field`, as `buildPostBlit` decides.
@@ -309,5 +376,28 @@ bool isReplacedByFieldUnwindGuards(TryCatchStatement *stmt) {
     if (!c->isCtorFieldCleanup && !(state.isFieldPostblit && c->internalCatch))
       return false;
   }
+  return true;
+}
+
+bool emitUnwindProtectedDtorChain(FuncDeclaration *fd) {
+  // A disabled destructor has an empty body and is never called.
+  if (!unwindsErrors() || !fd->isDtorDeclaration() || !fd->isGenerated() ||
+      (fd->ident != Id::__fieldDtor && fd->ident != Id::__aggrDtor) ||
+      (fd->storage_class & STCdisable))
+    return false;
+
+  std::vector<Expression *> parts;
+  const bool allCalls =
+      collectDtorChainParts(fd->fbody, parts) && !parts.empty() &&
+      std::all_of(parts.begin(), parts.end(),
+                  [](Expression *e) { return e->isCallExp(); });
+  if (!allCalls) {
+    error(fd->loc,
+          "internal error: `-funwind-errors` found an unexpected body in `%s`",
+          fd->toPrettyChars());
+    fatal();
+  }
+
+  emitProtectedSequence(parts);
   return true;
 }
