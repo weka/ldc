@@ -304,6 +304,8 @@ struct Param
 
     bool outputSourceLocations; // if true, output line tables.
 
+    bool unwindErrors; // -funwind-errors: run every cleanup when a Throwable unwinds through nothrow code
+
     LinkonceTemplates linkonceTemplates; // -linkonce-templates
 
     // Windows-specific:

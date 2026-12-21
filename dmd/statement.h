@@ -655,6 +655,11 @@ public:
 
     Statement *tryBody;   // set to enclosing TryCatchStatement or TryFinallyStatement if in _body portion
     d_bool bodyFallsThru;   // true if _body falls through to finally
+#if IN_LLVM
+    // Set when -funwind-errors keeps a try/finally that is otherwise the sequence `_body; finalbody`;
+    // front-end analyses read it as that sequence.
+    d_bool keptForUnwind;
+#endif
 
     static TryFinallyStatement *create(const Loc &loc, Statement *body, Statement *finalbody);
     TryFinallyStatement *syntaxCopy() override;

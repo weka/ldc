@@ -26,6 +26,7 @@ import dmd.dsymbol;
 import dmd.dsymbolsem;
 import dmd.errors;
 import dmd.func;
+import dmd.globals;
 import dmd.id;
 import dmd.identifier;
 import dmd.location;
@@ -1109,4 +1110,14 @@ private bool baseClassImplementsInterface(InterfaceDeclaration id, BaseClass* bc
     if (poffset)
         *poffset = 0;
     return false;
+}
+
+version (IN_LLVM)
+{
+    // Whether every cleanup runs when a Throwable unwinds through nothrow code: -funwind-errors is
+    // on, -betterC is off and Throwable is declared.
+    extern (C++) bool unwindsErrors()
+    {
+        return global.params.unwindErrors && !global.params.betterC && ClassDeclaration.throwable !is null;
+    }
 }

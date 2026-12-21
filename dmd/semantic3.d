@@ -1228,7 +1228,23 @@ else
                             }
 
                             if (sbody.blockExit(funcdecl, f.isnothrow ? global.errorSink : null) == BE.fallthru)
-                                sbody = new CompoundStatement(Loc.initial, sbody, s);
+                            {
+                                version (IN_LLVM)
+                                {
+                                    // With -funwind-errors, keep the try/finally: an Error can still
+                                    // unwind through sbody.
+                                    if (unwindsErrors())
+                                    {
+                                        auto tfs = new TryFinallyStatement(Loc.initial, sbody, s);
+                                        tfs.keptForUnwind = true;
+                                        sbody = tfs;
+                                    }
+                                    else
+                                        sbody = new CompoundStatement(Loc.initial, sbody, s);
+                                }
+                                else
+                                    sbody = new CompoundStatement(Loc.initial, sbody, s);
+                            }
                             else
                                 sbody = new TryFinallyStatement(Loc.initial, sbody, s);
                         }
