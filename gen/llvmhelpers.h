@@ -207,6 +207,32 @@ bool DtoLowerMagicIntrinsic(IRState *p, FuncDeclaration *fndecl, CallExp *e,
 DValue *DtoCallFunction(const Loc &loc, Type *resulttype, DValue *fnval,
                         Expressions *arguments, LLValue *sretPointer = nullptr);
 
+// -funwind-errors code generation (gen/unwinderrors.cpp). An unwind guard
+// destroys a value that is built but not yet owned when a Throwable unwinds
+// past it; normal exits skip it.
+
+// Pushes a released unwind guard for a value of `type`, a struct or a static
+// array of structs, and returns its slot. Returns null when the struct has no
+// destructor or a disabled one.
+llvm::Value *pushUnwindGuard(Type *type);
+
+// Arms a guard: a Throwable that unwinds past it destroys the value at `addr`.
+void armUnwindGuard(llvm::Value *slot, llvm::Value *addr);
+
+// Releases a guard: the value it covered is owned elsewhere.
+void releaseUnwindGuard(llvm::Value *slot);
+
+// Pushes and arms a guard for the value `val` of `exp`, which a callee or the
+// runtime takes over, and returns its slot. Returns null for a value that needs
+// none: an lvalue the caller still owns, or a temporary that the front end
+// destroys on every path.
+llvm::Value *pushTakenOverUnwindGuard(Expression *exp, DValue *val);
+
+// As pushTakenOverUnwindGuard, for a by-value argument; returns null for a
+// ref, out, lazy or variadic argument.
+llvm::Value *pushArgumentUnwindGuard(Parameter *formalParam,
+                                     Expression *argexp, DValue *argval);
+
 Type *stripModifiers(Type *type, bool transitive = false);
 
 void printLabelName(std::ostream &target, const char *func_mangle,

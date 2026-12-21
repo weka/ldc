@@ -323,7 +323,8 @@ void TryCatchScope::emitCatchBodiesMSVC(IRState &irs, llvm::Value *) {
 ////////////////////////////////////////////////////////////////////////////////
 
 CleanupScope::CleanupScope(llvm::BasicBlock *beginBlock,
-                           llvm::BasicBlock *endBlock) {
+                           llvm::BasicBlock *endBlock, bool unwindOnly)
+    : unwindOnly(unwindOnly) {
   if (useMSVCEH()) {
     findSuccessors(blocks, beginBlock, endBlock);
     return;
@@ -525,6 +526,13 @@ void TryCatchFinallyScopes::pushCleanup(llvm::BasicBlock *beginBlock,
   landingPadsPerCleanupScope.emplace_back();
 }
 
+void TryCatchFinallyScopes::pushUnwindOnlyCleanup(llvm::BasicBlock *beginBlock,
+                                                  llvm::BasicBlock *endBlock) {
+  cleanupScopes.emplace_back(beginBlock, endBlock, /*unwindOnly=*/true);
+  unresolvedGotosPerCleanupScope.emplace_back();
+  landingPadsPerCleanupScope.emplace_back();
+}
+
 void TryCatchFinallyScopes::popCleanups(CleanupCursor targetScope) {
   assert(targetScope <= currentCleanupScope());
   if (targetScope == currentCleanupScope())
@@ -532,8 +540,10 @@ void TryCatchFinallyScopes::popCleanups(CleanupCursor targetScope) {
 
   for (CleanupCursor i = currentCleanupScope(); i-- > targetScope;) {
     // Any gotos that are still unresolved necessarily leave this scope.
-    // Thus, the cleanup needs to be executed.
+    // Thus, the cleanup needs to be executed, unless only landing pads run it.
     for (const auto &gotoJump : currentUnresolvedGotos()) {
+      if (cleanupScopes[i].isUnwindOnly())
+        break;
       // Replace all branches to the tentative target by branches to the cleanup
       // and continue with the tentative target (we simply reuse it because
       // there is no reason not to).
@@ -557,6 +567,11 @@ void TryCatchFinallyScopes::popCleanups(CleanupCursor targetScope) {
                           currentUnresolvedGotos().begin(),
                           currentUnresolvedGotos().end());
 
+    // An unwind-only cleanup that no landing pad entered is dead code.
+    llvm::BasicBlock *const endBlock = cleanupScopes[i].endBlock();
+    if (cleanupScopes[i].isUnwindOnly() && !endBlock->getTerminator())
+      new llvm::UnreachableInst(irs.context(), endBlock);
+
     cleanupScopes.pop_back();
     unresolvedGotosPerCleanupScope.pop_back();
     landingPadsPerCleanupScope.pop_back();
@@ -570,13 +585,24 @@ void TryCatchFinallyScopes::runCleanups(CleanupCursor targetScope,
 
 void TryCatchFinallyScopes::runCleanups(CleanupCursor sourceScope,
                                         CleanupCursor targetScope,
-                                        llvm::BasicBlock *continueWith) {
+                                        llvm::BasicBlock *continueWith,
+                                        bool unwinding) {
   if (useMSVCEH()) {
     runCleanupCopies(sourceScope, targetScope, continueWith);
     return;
   }
 
   assert(targetScope <= sourceScope);
+
+  // Returns the cursor below the innermost scope at or under `scope` that
+  // this exit runs; a normal exit skips the unwind-only scopes.
+  const auto skipUnwindOnly = [&](CleanupCursor scope) {
+    while (scope > targetScope && !unwinding &&
+           cleanupScopes[scope - 1].isUnwindOnly())
+      --scope;
+    return scope;
+  };
+  sourceScope = skipUnwindOnly(sourceScope);
 
   if (targetScope == sourceScope) {
     // No cleanups to run, just branch to the next block.
@@ -590,8 +616,12 @@ void TryCatchFinallyScopes::runCleanups(CleanupCursor sourceScope,
   // Update all the control flow in the cleanups to make sure we end up where
   // we want.
   for (CleanupCursor i = sourceScope; i-- > targetScope;) {
+    if (!unwinding && cleanupScopes[i].isUnwindOnly())
+      continue;
+    const CleanupCursor next = skipUnwindOnly(i);
     llvm::BasicBlock *nextBlock =
-        (i > targetScope) ? cleanupScopes[i - 1].beginBlock() : continueWith;
+        (next > targetScope) ? cleanupScopes[next - 1].beginBlock()
+                             : continueWith;
     cleanupScopes[i].run(irs, irs.scopebb(), nextBlock);
   }
 }
@@ -715,7 +745,7 @@ llvm::BasicBlock *TryCatchFinallyScopes::emitLandingPad() {
       landingPad->setCleanup(true);
       llvm::BasicBlock *afterCleanupBB =
           irs.insertBB(beginBB->getName() + llvm::Twine(".after.cleanup"));
-      runCleanups(lastCleanup, newCleanup, afterCleanupBB);
+      runCleanups(lastCleanup, newCleanup, afterCleanupBB, /*unwinding=*/true);
       irs.ir->SetInsertPoint(afterCleanupBB);
       lastCleanup = newCleanup;
     }
@@ -748,7 +778,7 @@ llvm::BasicBlock *TryCatchFinallyScopes::emitLandingPad() {
   auto resumeUnwindBlock = getOrCreateResumeUnwindBlock();
   if (lastCleanup > 0) {
     landingPad->setCleanup(true);
-    runCleanups(lastCleanup, 0, resumeUnwindBlock);
+    runCleanups(lastCleanup, 0, resumeUnwindBlock, /*unwinding=*/true);
   } else if (!tryCatchScopes.empty()) {
     // Directly convert the last mismatch branch into a branch to the
     // unwind resume block.
