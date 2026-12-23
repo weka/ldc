@@ -70,9 +70,9 @@ version (LDC_UnwindErrors)
 
     // Destroys `values`, the last first, for the -funwind-errors cleanups of druntime templates:
     // resets each to its initial value, and still destroys the earlier ones when a destructor
-    // raises. It is pure, nothrow and @nogc whatever the destructor, so a template that calls it
-    // keeps its inferred attributes. It does nothing during compile-time evaluation.
-    void unwindDestroy(T)(scope T[] values) @trusted pure nothrow @nogc
+    // raises. Its attributes are those of the destructor. It does nothing during compile-time
+    // evaluation.
+    void unwindDestroy(T)(scope T[] values)
     {
         import core.internal.traits : BaseElemOf, hasElaborateDestructor, Unqual;
 
@@ -84,23 +84,28 @@ version (LDC_UnwindErrors)
             if (__ctfe)
                 return;
 
-            // Destroys the struct at `p`.
-            static extern (C) void destroyOne(void* p)
+            // The destroyed structs, the elements of nested static arrays flattened.
+            E[] structs = () @trusted {
+                return (cast(E*) values.ptr)[0 .. values.length * (T.sizeof / E.sizeof)];
+            }();
+            // The number of structs not destroyed yet.
+            size_t remaining = structs.length;
+            scope (exit)
             {
-                (*cast(E*) p).__xdtor();
+                if (remaining > 0)
+                    unwindDestroy(structs[0 .. remaining]);
             }
-
-            // `_d_unwind_destroy` with the attributes of this function.
-            alias Destroy = extern (C) void function(void*, size_t, size_t, void function(void*),
-                                                     const(void)*, size_t) pure nothrow @nogc;
-            (cast(Destroy) &_d_unwind_destroy)(cast(void*) values.ptr,
-                values.length * (T.sizeof / E.sizeof), E.sizeof, &destroyOne,
-                __traits(initSymbol, E).ptr, 0);
+            while (remaining > 0)
+            {
+                --remaining;
+                // The index of the struct destroyed in this iteration.
+                const size_t index = remaining;
+                scope (exit) () @trusted {
+                    import core.stdc.string : memcpy;
+                    memcpy(&structs[index], __traits(initSymbol, E).ptr, E.sizeof);
+                }();
+                structs[index].__xdtor();
+            }
         }
     }
-
-    // Defined in rt.unwind_errors.
-    private extern (C) void _d_unwind_destroy(void* p, size_t count, size_t size,
-                                              void function(void*) dtor, const(void)* init,
-                                              size_t initStride);
 }
