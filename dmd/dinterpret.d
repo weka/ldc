@@ -1516,6 +1516,19 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         {
             printf("%s TryFinallyStatement::interpret()\n", s.loc.toChars());
         }
+        version (IN_LLVM)
+        {
+            // A try/finally kept by -funwind-errors runs as the sequence it stands for.
+            if (s.keptForUnwind)
+            {
+                if (istate.start == s)
+                    istate.start = null;
+                result = interpretStatement(pue, s._body, istate);
+                if (!result)
+                    result = interpretStatement(pue, s.finalbody, istate);
+                return;
+            }
+        }
         if (istate.start == s)
             istate.start = null;
         if (istate.start)

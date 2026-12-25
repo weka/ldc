@@ -306,6 +306,8 @@ struct Param
 
     bool outputSourceLocations; // if true, output line tables.
 
+    bool unwindErrors; // -funwind-errors: run every cleanup when a Throwable unwinds through nothrow code
+
     LinkonceTemplates linkonceTemplates; // -linkonce-templates
 
     uint64_t maxInitSymbolSize        = UINT64_MAX; // error if __initZ symbol exceeds this

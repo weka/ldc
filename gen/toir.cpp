@@ -114,6 +114,11 @@ static void write_struct_literal(Loc loc, LLValue *mem, StructDeclaration *sd,
     return l.field->offset < r.field->offset;
   });
 
+  // -funwind-errors: the guards of the fields built so far; a union or an
+  // overlapped field is never destroyed.
+  const bool guardsFields = unwindsErrors() && !sd->isUnionDeclaration();
+  std::vector<llvm::Value *> fieldGuards;
+
   unsigned offset = 0;
   for (size_t i = 0; i < data.size(); ++i) {
     const auto vd = data[i].field;
@@ -187,6 +192,12 @@ static void write_struct_literal(Loc loc, LLValue *mem, StructDeclaration *sd,
           if (expr->isLvalue())
             callPostblit(loc, expr, DtoLVal(field));
         }
+        if (guardsFields && !vd->overlapped()) {
+          if (llvm::Value *guard = pushUnwindGuard(vd->type)) {
+            armUnwindGuard(guard, DtoLVal(field));
+            fieldGuards.push_back(guard);
+          }
+        }
       } else {
         assert(vd == sd->vthis);
         IF_LOG Logger::println("initializing vthis");
@@ -201,6 +212,10 @@ static void write_struct_literal(Loc loc, LLValue *mem, StructDeclaration *sd,
       offset += gDataLayout->getTypeStoreSize(DtoType(vd->type));
     }
   }
+
+  // The complete literal owns its fields.
+  for (llvm::Value *guard : fieldGuards)
+    releaseUnwindGuard(guard);
 
   // initialize trailing padding
   if (sd->structsize != offset) {
@@ -806,7 +821,8 @@ public:
     }
 
     DValue *result =
-        DtoCallFunction(e->loc, e->type, fnval, e->arguments, sretPointer);
+        DtoCallFunction(e->loc, e->type, fnval, e->arguments, sretPointer,
+                        isUnwindDelegatingCtorCall(e));
 
     if (canEmitVTableUnchangedAssumption && dfnval->vtable) {
       // Reload vtable ptr. It's the first element so instead of GEP+load we can
@@ -2390,9 +2406,14 @@ public:
       result = new DSliceValue(arrayType, DtoConstSize_t(len),
                                DtoBitCast(global, getPtrToType(llElemType)));
     } else {
+      // -funwind-errors: when an element raises, the GC later finalizes the
+      // slots not built yet, so they must hold their initial value.
+      const bool defaultInit =
+          unwindsErrors() && elemType->baseElemOf()->isTypeStruct() &&
+          elemType->needsDestruction();
       DSliceValue *dynSlice = DtoNewDynArray(
           e->loc, arrayType,
-          new DConstValue(Type::tsize_t, DtoConstSize_t(len)), false);
+          new DConstValue(Type::tsize_t, DtoConstSize_t(len)), defaultInit);
       initializeArrayLiteral(
           p, e, DtoBitCast(dynSlice->getPtr(), getPtrToType(llStoType)),
           llStoType);
@@ -2527,6 +2548,13 @@ public:
       goto LruntimeInit;
     }
 
+    // -funwind-errors: the runtime's constant-literal path gives a key whose
+    // hashing raises no cleanup, so such keys are inserted pair by pair, under
+    // a key guard.
+    if (unwindsErrors() && (*e->keys)[0]->type->needsDestruction()) {
+      goto LruntimeInit;
+    }
+
     if (aatype->ty != TY::Taarray) {
       // It's the AssociativeArray type.
       // Turn it back into a TypeAArray
@@ -2612,7 +2640,13 @@ public:
 
       // index
       DValue *key = toElem(ekey);
+      // -funwind-errors: an rvalue key is destroyed when inserting it raises.
+      llvm::Value *keyGuard = nullptr;
+      if (unwindsErrors())
+        keyGuard = pushTakenOverUnwindGuard(ekey, key);
       DLValue *mem = DtoAAIndex(e->loc, vtype, result, key, true);
+      if (keyGuard)
+        releaseUnwindGuard(keyGuard);
 
       // try to construct it in-place
       if (!toInPlaceConstruction(mem, eval))

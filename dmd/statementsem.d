@@ -3406,6 +3406,17 @@ version (IN_LLVM)
         // Don't care about paths that halt, either
         if ((blockexit & ~BE.halt) == BE.fallthru)
         {
+            version (IN_LLVM)
+            {
+                // With -funwind-errors, keep the try/finally: an Error can still unwind through _body.
+                if (unwindsErrors())
+                {
+                    tfs.keptForUnwind = true;
+                    tfs.bodyFallsThru = (blockexit & BE.fallthru) != 0;
+                    result = tfs;
+                    return;
+                }
+            }
             result = new CompoundStatement(tfs.loc, tfs._body, tfs.finalbody);
             return;
         }

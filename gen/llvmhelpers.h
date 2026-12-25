@@ -205,7 +205,69 @@ bool DtoLowerMagicIntrinsic(IRState *p, FuncDeclaration *fndecl, CallExp *e,
 
 ///
 DValue *DtoCallFunction(const Loc &loc, Type *resulttype, DValue *fnval,
-                        Expressions *arguments, LLValue *sretPointer = nullptr);
+                        Expressions *arguments, LLValue *sretPointer = nullptr,
+                        bool isDelegatingCtorCall = false);
+
+// -funwind-errors code generation (gen/unwinderrors.cpp). An unwind guard
+// destroys a value that is built but not yet owned when a Throwable unwinds
+// past it; normal exits skip it.
+
+// Pushes a released unwind guard for a value of `type`, a struct or a static
+// array of structs, and returns its slot. Returns null when the struct has no
+// destructor or a disabled one.
+llvm::Value *pushUnwindGuard(Type *type);
+
+// Arms a guard: a Throwable that unwinds past it destroys the value at `addr`.
+void armUnwindGuard(llvm::Value *slot, llvm::Value *addr);
+
+// Releases a guard: the value it covered is owned elsewhere.
+void releaseUnwindGuard(llvm::Value *slot);
+
+// Pushes and arms a guard for the value `val` of `exp`, which a callee or the
+// runtime takes over, and returns its slot. Returns null for a value that needs
+// none: an lvalue the caller still owns, or a temporary that the front end
+// destroys on every path.
+llvm::Value *pushTakenOverUnwindGuard(Expression *exp, DValue *val);
+
+// As pushTakenOverUnwindGuard, for a by-value argument; returns null for a
+// ref, out, lazy or variadic argument.
+llvm::Value *pushArgumentUnwindGuard(Parameter *formalParam,
+                                     Expression *argexp, DValue *argval);
+
+// Whether `e` calls another constructor of the aggregate that the current
+// constructor builds, on the same object, under -funwind-errors.
+bool isUnwindDelegatingCtorCall(CallExp *e);
+
+// Pushes the field guards of a constructor, copy constructor, user-written
+// postblit or generated field-wise postblit when codegen enters `scope`: the
+// innermost parameter cleanup that wraps the body when the function has one,
+// as the stock field cleanup sits inside it, else the function itself (null).
+void pushFieldUnwindGuards(FuncDeclaration *fd, TryFinallyStatement *scope);
+
+// Arms the guard of the next field that a generated field-wise postblit has
+// copied, when the statement expression `e` is that field's copy.
+void armCopiedFieldUnwindGuard(Expression *e);
+
+// Stops with an error when a generated field-wise postblit copied a different
+// number of fields than its guards expect.
+void checkFieldUnwindGuards(FuncDeclaration *fd);
+
+// Releases or re-arms all field guards of the current function.
+void releaseFieldUnwindGuards();
+void armFieldUnwindGuards();
+
+// Whether `stmt` is a stock handler that destroys the fields of a constructor
+// or postblit and rethrows, which the current function's field guards replace.
+bool isReplacedByFieldUnwindGuards(TryCatchStatement *stmt);
+
+// Emits the body of a generated destructor chain (`__fieldDtor`,
+// `__aggrDtor`) so that each destructor runs even when an earlier one raises,
+// and returns true. Returns false for any other function.
+bool emitUnwindProtectedDtorChain(FuncDeclaration *fd);
+
+// Makes the module reference the markers that only a druntime, and a Phobos
+// when the module imports it, built with -funwind-errors define.
+void emitUnwindErrorsMarkers(Module *m);
 
 Type *stripModifiers(Type *type, bool transitive = false);
 

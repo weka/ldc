@@ -9,6 +9,7 @@
 
 #include "gen/funcgenstate.h"
 
+#include "dmd/aggregate.h"
 #include "dmd/identifier.h"
 #include "gen/llvm.h"
 #include "gen/llvmhelpers.h"
@@ -112,8 +113,8 @@ llvm::CallBase *FuncGenState::callOrInvoke(llvm::Value *callee,
   llvm::Function *calleeFn = llvm::dyn_cast<llvm::Function>(callee);
 
   // Ignore 'nothrow' if there are active catch blocks handling non-Exception
-  // Throwables.
-  if (isNothrow && scopes.isCatchingNonExceptions())
+  // Throwables, or if -funwind-errors runs the cleanups for them.
+  if (isNothrow && (scopes.isCatchingNonExceptions() || unwindsErrors()))
     isNothrow = false;
 
   // Intrinsics don't support invoking and 'nounwind' functions don't need it.

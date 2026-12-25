@@ -20,6 +20,9 @@ class Statement;
 class LabelDsymbol;
 class Initializer;
 class ForeachStatement;
+#if IN_LLVM
+class TryFinallyStatement;
+#endif
 struct Ensure
 {
     Identifier *id;
@@ -574,6 +577,11 @@ public:
     // Whether to emit instrumentation code if -fprofile-instr-generate is specified,
     // the value is set with pragma(LDC_profile_instr, true|false)
     bool emitInstrumentation;
+
+    // With -funwind-errors, the innermost try/finally that destroys a by-value
+    // parameter, which wraps the body; null without the flag or without such a
+    // parameter.
+    TryFinallyStatement *unwindParamCleanup;
 #endif
 
     VarDeclaration *vresult;            // result variable for out contracts
