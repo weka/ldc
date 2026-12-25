@@ -229,8 +229,8 @@ void releaseUnwindGuard(llvm::Value *slot);
 // destroys on every path.
 llvm::Value *pushTakenOverUnwindGuard(Expression *exp, DValue *val);
 
-// As pushTakenOverUnwindGuard, for a by-value argument; returns null for a
-// ref, out, lazy or variadic argument.
+// As pushTakenOverUnwindGuard, for a by-value argument, including the bitwise
+// copy of an lvalue; returns null for a ref, out, lazy or variadic argument.
 llvm::Value *pushArgumentUnwindGuard(Parameter *formalParam,
                                      Expression *argexp, DValue *argval);
 
