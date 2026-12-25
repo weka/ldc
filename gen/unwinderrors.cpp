@@ -265,6 +265,33 @@ bool importsPhobos(Module *m) {
   }
   return false;
 }
+
+// The variable marked STCtemp that `exp` evaluates to, or null: a temporary the
+// front end builds, or an element of a tuple variable or parameter.
+VarDeclaration *temporaryOf(Expression *exp) {
+  Expression *tail = exp;
+  if (auto ce = tail->isCommaExp())
+    tail = ce->getTail();
+  auto ve = tail->isVarExp();
+  VarDeclaration *vd = ve ? ve->var->isVarDeclaration() : nullptr;
+  return vd && (vd->storage_class & STCtemp) ? vd : nullptr;
+}
+
+// Whether `exp` can evaluate to the storage of an lvalue the caller keeps: it
+// is one, a conditional with such an arm (the arms are merged by address), or a
+// cast of one (a cast between structs reinterprets the storage). A gated
+// temporary exists only for the argument.
+bool mayAliasLvalue(Expression *exp) {
+  Expression *tail = exp;
+  if (auto ce = tail->isCommaExp())
+    tail = ce->getTail();
+  if (auto ce = tail->isCondExp())
+    return mayAliasLvalue(ce->e1) || mayAliasLvalue(ce->e2);
+  if (auto ce = tail->isCastExp())
+    return mayAliasLvalue(ce->e1);
+  VarDeclaration *const vd = temporaryOf(tail);
+  return tail->isLvalue() && !(vd && hasGatedDtor(vd));
+}
 } // anonymous namespace
 
 llvm::Value *pushUnwindGuard(Type *type) {
@@ -291,12 +318,7 @@ void releaseUnwindGuard(llvm::Value *slot) {
 }
 
 llvm::Value *pushTakenOverUnwindGuard(Expression *exp, DValue *val) {
-  Expression *tail = exp;
-  if (auto ce = tail->isCommaExp())
-    tail = ce->getTail();
-  auto ve = tail->isVarExp();
-  VarDeclaration *vd = ve ? ve->var->isVarDeclaration() : nullptr;
-  if (vd && (vd->storage_class & STCtemp)) {
+  if (VarDeclaration *vd = temporaryOf(exp)) {
     // A gated temporary's own cleanup stops when the gate closes, before the
     // arguments are evaluated.
     if (vd->needsScopeDtor() && !hasGatedDtor(vd))
@@ -317,6 +339,15 @@ llvm::Value *pushArgumentUnwindGuard(Parameter *formalParam,
   if (!formalParam || formalParam->isReference() ||
       (formalParam->storageClass & STClazy))
     return nullptr;
+  if (mayAliasLvalue(argexp)) {
+    // The front end builds no temporary for an lvalue it passes as a bitwise
+    // copy. The guard gets a copy of its own, since it resets what it destroys
+    // and the caller keeps the lvalue.
+    llvm::Value *slot = pushUnwindGuard(argexp->type);
+    if (slot)
+      armUnwindGuard(slot, DtoAllocaDump(argval, ".unwindguard"));
+    return slot;
+  }
   return pushTakenOverUnwindGuard(argexp, argval);
 }
 
