@@ -115,7 +115,8 @@ llvm::Constant *fieldInitImage(AggregateDeclaration *ad,
 
 // Whether the front-end destructor of a temporary is `__gate || dtor`, which
 // it builds for an argument before one that may throw an Exception; the gate
-// is a compiler-generated bool temporary.
+// is a compiler-generated bool temporary. The condition of a conditional gates
+// the temporaries of its second arm the same way, but is const.
 bool hasGatedDtor(VarDeclaration *vd) {
   auto le = vd->edtor ? vd->edtor->isLogicalExp() : nullptr;
   if (!le || le->op != EXP::orOr)
@@ -123,7 +124,7 @@ bool hasGatedDtor(VarDeclaration *vd) {
   auto gateExp = le->e1->isVarExp();
   VarDeclaration *gate = gateExp ? gateExp->var->isVarDeclaration() : nullptr;
   return gate && (gate->storage_class & STCtemp) &&
-         gate->type->ty == TY::Tbool;
+         !(gate->storage_class & STCconst) && gate->type->ty == TY::Tbool;
 }
 
 // The address of the object that the current constructor or postblit builds.
@@ -272,6 +273,97 @@ bool importsPhobos(Module *m) {
   }
   return false;
 }
+
+// The variable marked STCtemp that `exp` evaluates to, or null: a temporary the
+// front end builds, or an element of a tuple variable or parameter.
+VarDeclaration *temporaryOf(Expression *exp) {
+  Expression *tail = exp;
+  if (auto ce = tail->isCommaExp())
+    tail = ce->getTail();
+  auto ve = tail->isVarExp();
+  VarDeclaration *vd = ve ? ve->var->isVarDeclaration() : nullptr;
+  return vd && (vd->storage_class & STCtemp) ? vd : nullptr;
+}
+
+// The temporary that the constructor call `exp` builds, or null when `exp` is
+// another expression. The front end builds a temporary in place, `(tmp = init,
+// tmp).this(...)`; without the comma the call builds a variable, or a literal
+// of a type without a destructor.
+VarDeclaration *constructedTemporary(Expression *exp) {
+  auto ce = exp->isCallExp();
+  if (!ce || !ce->f || !ce->f->isCtorDeclaration())
+    return nullptr;
+  auto dve = ce->e1->isDotVarExp();
+  return dve && dve->e1->isCommaExp() ? temporaryOf(dve->e1) : nullptr;
+}
+
+// Whether `exp` evaluates to storage made for its value alone: a call result, a
+// literal, or a temporary the front end moves into the argument. Any other
+// expression can name a variable the caller keeps, even as an rvalue: a
+// conditional, a cast and an index use the storage of their operand.
+bool hasOwnStorage(Expression *exp) {
+  if (VarDeclaration *vd = temporaryOf(exp))
+    return (vd->storage_class & STCrvalue) || hasGatedDtor(vd);
+  Expression *tail = exp;
+  if (auto ce = tail->isCommaExp())
+    tail = ce->getTail();
+  auto ce = tail->isCallExp();
+  if (ce && ce->f && ce->f->isCtorDeclaration()) {
+    // A constructor call evaluates to the object it builds.
+    VarDeclaration *vd = constructedTemporary(ce);
+    return vd && (vd->storage_class & STCnodtor);
+  }
+  return !tail->isLvalue() && (ce || tail->isStructLiteralExp() ||
+                               tail->isArrayLiteralExp());
+}
+
+// Pushes and arms a guard for `val` and returns its slot, or null when its type
+// needs none. The guard resets what it destroys, so it covers a bitwise copy
+// unless `val` is in storage of its own.
+llvm::Value *pushValueUnwindGuard(Type *type, DValue *val, bool ownsStorage) {
+  llvm::Value *slot = pushUnwindGuard(type);
+  if (slot) {
+    armUnwindGuard(slot, ownsStorage && val->isLVal()
+                             ? DtoLVal(val)
+                             : DtoAllocaDump(val, ".unwindguard"));
+  }
+  return slot;
+}
+
+// The temporary a constructor call builds that `exp` is, or is a field of, or
+// null. `alias this` converts such a call to a field of the temporary, unless a
+// class reference leads to the field.
+VarDeclaration *enclosingTemporary(Expression *exp) {
+  Expression *object = exp;
+  // The front end puts the temporaries of the constructor's arguments in front
+  // of the call when a later argument may throw.
+  if (auto ce = object->isCommaExp())
+    object = ce->getTail();
+  while (auto dve = object->isDotVarExp()) {
+    if (!dve->e1->type->toBasetype()->isTypeStruct())
+      break;
+    object = dve->e1;
+  }
+  return constructedTemporary(object);
+}
+
+// Whether the value of `exp` is destroyed elsewhere on every path: it is a
+// variable the caller keeps, or a temporary the front end destroys. A
+// conditional's value is when the values of both arms are.
+bool isDestroyedElsewhere(Expression *exp) {
+  Expression *tail = exp;
+  if (auto ce = tail->isCommaExp())
+    tail = ce->getTail();
+  if (auto ce = tail->isCondExp())
+    return isDestroyedElsewhere(ce->e1) && isDestroyedElsewhere(ce->e2);
+  VarDeclaration *const built = enclosingTemporary(exp);
+  if (!built && !hasOwnStorage(exp) && exp->isLvalue())
+    return true;
+  // A gated temporary's own cleanup stops when the gate closes, before the
+  // arguments are evaluated.
+  VarDeclaration *vd = built ? built : temporaryOf(exp);
+  return vd && vd->needsScopeDtor() && !hasGatedDtor(vd);
+}
 } // anonymous namespace
 
 llvm::Value *pushUnwindGuard(Type *type) {
@@ -298,25 +390,11 @@ void releaseUnwindGuard(llvm::Value *slot) {
 }
 
 llvm::Value *pushTakenOverUnwindGuard(Expression *exp, DValue *val) {
-  Expression *tail = exp;
-  if (auto ce = tail->isCommaExp())
-    tail = ce->getTail();
-  auto ve = tail->isVarExp();
-  VarDeclaration *vd = ve ? ve->var->isVarDeclaration() : nullptr;
-  if (vd && (vd->storage_class & STCtemp)) {
-    // A gated temporary's own cleanup stops when the gate closes, before the
-    // arguments are evaluated.
-    if (vd->needsScopeDtor() && !hasGatedDtor(vd))
-      return nullptr;
-  } else if (exp->isLvalue()) {
+  if (isDestroyedElsewhere(exp))
     return nullptr;
-  }
-  llvm::Value *slot = pushUnwindGuard(exp->type);
-  if (slot) {
-    armUnwindGuard(slot, val->isLVal() ? DtoLVal(val)
-                                       : DtoAllocaDump(val, ".unwindguard"));
-  }
-  return slot;
+  const bool ownsStorage =
+      enclosingTemporary(exp) != nullptr || hasOwnStorage(exp);
+  return pushValueUnwindGuard(exp->type, val, ownsStorage);
 }
 
 llvm::Value *pushArgumentUnwindGuard(Parameter *formalParam,
@@ -324,6 +402,8 @@ llvm::Value *pushArgumentUnwindGuard(Parameter *formalParam,
   if (!formalParam || formalParam->isReference() ||
       (formalParam->storageClass & STClazy))
     return nullptr;
+  if (!hasOwnStorage(argexp))
+    return pushValueUnwindGuard(argexp->type, argval, /*ownsStorage=*/false);
   return pushTakenOverUnwindGuard(argexp, argval);
 }
 

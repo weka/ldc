@@ -226,11 +226,11 @@ void releaseUnwindGuard(llvm::Value *slot);
 // Pushes and arms a guard for the value `val` of `exp`, which a callee or the
 // runtime takes over, and returns its slot. Returns null for a value that needs
 // none: an lvalue the caller still owns, or a temporary that the front end
-// destroys on every path.
+// destroys on every path. A variable that `val` may name keeps its value.
 llvm::Value *pushTakenOverUnwindGuard(Expression *exp, DValue *val);
 
-// As pushTakenOverUnwindGuard, for a by-value argument; returns null for a
-// ref, out, lazy or variadic argument.
+// As pushTakenOverUnwindGuard, for a by-value argument, including the bitwise
+// copy of an lvalue; returns null for a ref, out, lazy or variadic argument.
 llvm::Value *pushArgumentUnwindGuard(Parameter *formalParam,
                                      Expression *argexp, DValue *argval);
 
