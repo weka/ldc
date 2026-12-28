@@ -131,6 +131,34 @@ jobs:
           arch: ${{ matrix.arch }}
 
 
+  # wekapp's 5.1 line builds this branch with LLVM 14, whose pointers are still typed. Untagged builds use an LLVM with
+  # assertions. Not a dependency of the release upload.
+  test-llvm14:
+    name: Linux x86_64, LLVM 14
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 50
+      - name: Install prerequisites
+        uses: ./.github/actions/1-setup
+        with:
+          clang_version: ${{ env.CLANG_VERSION }}
+          llvm_version: 14.0.3
+          arch: x86_64
+      - name: Build LDC
+        uses: ./.github/actions/helper-build-ldc
+        with:
+          build_dir: build
+          host_dc: ldmd2
+      - name: Run the -funwind-errors LIT tests
+        run: cd ../build/tests && PATH="$PWD/../../llvm/bin:$PATH" python3 runlit.py -v --filter funwind_errors .
+      - name: Build druntime and Phobos with -funwind-errors
+        run: cd .. && build/bin/ldc-build-runtime --ninja --ldcSrcDir="$PWD/ldc" --buildDir="$PWD/build-runtime-unwind-errors" --dFlags=-funwind-errors
+
+
   merge-macos:
     name: macOS universal
     runs-on: macos-latest
