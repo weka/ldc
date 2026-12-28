@@ -26,9 +26,9 @@ int callee() nothrow @nogc;
 // elements are reset from consecutive images.
 // CHECK-LABEL: define{{.*}}1C6__ctorMFNbNiZC
 // CHECK-NOT: 5Field6__initZ
-// CHECK: _d_unwind_destroy({{.*}}, i64 2, i64 4, {{.*}}, ptr getelementptr inbounds (i8, ptr @{{.*}}1C6__initZ, i64 24), i64 4)
+// CHECK: _d_unwind_destroy({{.*}}, i64 2, i64 4, {{.*}}, {{ptr|i8\*}} getelementptr inbounds (i8, {{.*}}@{{.*}}1C6__initZ{{.*}}, i64 24), i64 4)
 // CHECK-NOT: 5Field6__initZ
-// CHECK: _d_unwind_destroy({{.*}}, i64 1, i64 4, {{.*}}, ptr getelementptr inbounds (i8, ptr @{{.*}}1C6__initZ, i64 20), i64 4)
+// CHECK: _d_unwind_destroy({{.*}}, i64 1, i64 4, {{.*}}, {{ptr|i8\*}} getelementptr inbounds (i8, {{.*}}@{{.*}}1C6__initZ{{.*}}, i64 20), i64 4)
 // CHECK-NOT: 5Field6__initZ
 // CHECK: {{^}}}
 class C
@@ -43,9 +43,9 @@ class C
 // from zeros.
 // CHECK-LABEL: define{{.*}}5Outer6__ctorMFNbNcNiiZS
 // CHECK-NOT: 5Field6__initZ
-// CHECK: _d_unwind_destroy({{.*}}9ZeroField6__dtor{{.*}}, ptr null, i64 4)
+// CHECK: _d_unwind_destroy({{.*}}9ZeroField6__dtor{{.*}}, {{ptr|i8\*}} null, i64 4)
 // CHECK-NOT: 5Field6__initZ
-// CHECK: _d_unwind_destroy({{.*}}, ptr getelementptr inbounds (i8, ptr @{{.*}}5Outer6__initZ, i64 4), i64 4)
+// CHECK: _d_unwind_destroy({{.*}}, {{ptr|i8\*}} getelementptr inbounds (i8, {{.*}}@{{.*}}5Outer6__initZ{{.*}}, i64 4), i64 4)
 // CHECK-NOT: 5Field6__initZ
 // CHECK: {{^}}}
 struct Outer
@@ -59,7 +59,7 @@ struct Outer
 // A struct whose initializer is all zeros resets its fields from zeros.
 // CHECK-LABEL: define{{.*}}9ZeroOuter6__ctorMFNbNcNiiZS
 // CHECK-NOT: __initZ
-// CHECK: _d_unwind_destroy({{.*}}, ptr null, i64 4)
+// CHECK: _d_unwind_destroy({{.*}}, {{ptr|i8\*}} null, i64 4)
 // CHECK-NOT: __initZ
 // CHECK: {{^}}}
 struct ZeroOuter

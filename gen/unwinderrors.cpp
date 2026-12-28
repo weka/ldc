@@ -52,9 +52,14 @@ llvm::Function *getUnwindDestroyFunction() {
     return fn;
   LLType *const ptrTy = getVoidPtrType();
   LLType *const sizeTy = DtoSize_t();
+  LLType *const voidTy = LLType::getVoidTy(gIR->context());
+  // With typed pointers, this must be the type of druntime's declaration.
+  LLType *const dtorTy =
+      llvm::FunctionType::get(voidTy, {ptrTy}, /*isVarArg=*/false)
+          ->getPointerTo();
   auto fnTy = llvm::FunctionType::get(
-      LLType::getVoidTy(gIR->context()),
-      {ptrTy, sizeTy, sizeTy, ptrTy, ptrTy, sizeTy}, /*isVarArg=*/false);
+      voidTy, {ptrTy, sizeTy, sizeTy, dtorTy, ptrTy, sizeTy},
+      /*isVarArg=*/false);
   return llvm::Function::Create(fnTy, llvm::GlobalValue::ExternalLinkage, name,
                                 &gIR->module);
 }
@@ -78,10 +83,12 @@ llvm::Value *pushStructUnwindGuard(StructDeclaration *sd, uint64_t count,
   llvm::BasicBlock *beginBB = irs.insertBB("unwindguard");
   const auto savedInsertPoint = irs.saveInsertPoint();
   irs.ir->SetInsertPoint(beginBB);
-  irs.CreateCallOrInvoke(getUnwindDestroyFunction(),
-                         {DtoLoad(ptrTy, slot), DtoConstSize_t(count),
-                          DtoConstSize_t(sd->type->size()), dtor, init,
-                          DtoConstSize_t(initStride)});
+  llvm::Function *const destroyFn = getUnwindDestroyFunction();
+  LLType *const dtorTy = destroyFn->getFunctionType()->getParamType(3);
+  irs.CreateCallOrInvoke(
+      destroyFn, {DtoLoad(ptrTy, slot), DtoConstSize_t(count),
+                  DtoConstSize_t(sd->type->size()), DtoBitCast(dtor, dtorTy),
+                  DtoBitCast(init, ptrTy), DtoConstSize_t(initStride)});
   funcGen.scopes.pushUnwindOnlyCleanup(beginBB, irs.scopebb());
   return slot;
 }
@@ -102,7 +109,7 @@ llvm::Constant *fieldInitImage(AggregateDeclaration *ad,
     return getNullPtr(ptrTy);
   DtoResolveDsymbol(ad);
   return llvm::ConstantExpr::getGetElementPtr(
-      getI8Type(), getIrAggr(ad)->getInitSymbol(),
+      getI8Type(), DtoBitCast(getIrAggr(ad)->getInitSymbol(), ptrTy),
       DtoConstSize_t(field->offset), /*InBounds=*/true);
 }
 
@@ -124,7 +131,7 @@ LLValue *thisObject(AggregateDeclaration *ad) {
   LLValue *const thisArg = gIR->func()->thisArg;
   // A class reference is stored in a stack slot, a struct is passed by
   // reference.
-  return ad->isClassDeclaration() ? DtoLoad(getVoidPtrType(), thisArg)
+  return ad->isClassDeclaration() ? DtoLoad(DtoType(ad->type), thisArg)
                                   : thisArg;
 }
 
