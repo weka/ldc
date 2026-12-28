@@ -174,7 +174,8 @@ static void addExplicitArguments(std::vector<LLValue *> &args, AttrSet &attrs,
         }
       }
     }
-    if (guardsArguments) {
+    // Nothing that can raise follows the last argument.
+    if (guardsArguments && dArgIndex + 1 < explicitDArgCount) {
       if (llvm::Value *guard =
               pushArgumentUnwindGuard(formalParam, argexp, dval))
         argGuards.push_back(guard);
