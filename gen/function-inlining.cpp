@@ -102,6 +102,13 @@ bool defineAsExternallyAvailable(FuncDeclaration &fdecl) {
     return false;
   }
 
+  // A body defined here runs without coverage counters: only the defining
+  // module's copy counts its lines (see emitCoverageLinecountInc), so call it.
+  if (global.params.cov) {
+    IF_LOG Logger::println("-cov specified, overrides pragma(inline, true)");
+    return false;
+  }
+
   // pragma(inline, true) functions will be inlined even at -O0
   if (fdecl.inlining == PINLINE::always) {
     IF_LOG Logger::println(
