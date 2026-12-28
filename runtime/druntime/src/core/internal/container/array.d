@@ -214,7 +214,7 @@ unittest
     try
     {
         // Overflow ary.length.
-        auto ary = Array!size_t(cast(size_t*)0xdeadbeef, -1);
+        auto ary = Array!size_t(cast(size_t*)0xdeadbeef, -1); version (LDC_UnwindErrors) scope (exit) { ary._ptr = null; ary._length = 0; } // the raise runs the destructor
         ary.insertBack(0);
     }
     catch (OutOfMemoryError)
@@ -223,7 +223,7 @@ unittest
     try
     {
         // Overflow requested memory size for common.xrealloc().
-        auto ary = Array!size_t(cast(size_t*)0xdeadbeef, -2);
+        auto ary = Array!size_t(cast(size_t*)0xdeadbeef, -2); version (LDC_UnwindErrors) scope (exit) { ary._ptr = null; ary._length = 0; }
         ary.insertBack(0);
     }
     catch (OutOfMemoryError)

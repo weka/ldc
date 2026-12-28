@@ -416,6 +416,15 @@ int blockExit(Statement s, FuncDeclaration func, ErrorSink eSink)
 
         void visitTryFinally(TryFinallyStatement s)
         {
+            version (IN_LLVM)
+            {
+                // A try/finally kept by -funwind-errors exits as the sequence it stands for.
+                if (s.keptForUnwind)
+                {
+                    result = blockExit(new CompoundStatement(s.loc, s._body, s.finalbody), func, eSink);
+                    return;
+                }
+            }
             result = BE.fallthru;
             if (s._body)
                 result = blockExit(s._body, func, null);

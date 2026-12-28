@@ -356,6 +356,9 @@ public:
         elem = toElemDtor(e);
       }
       delete elem;
+
+      if (irs->funcGen().unwindFieldGuards.isFieldPostblit)
+        armCopiedFieldUnwindGuard(e);
     }
   }
 
@@ -881,6 +884,8 @@ public:
     // Emit the try block.
     irs->ir->SetInsertPoint(trybb);
 
+    pushFieldUnwindGuards(irs->func()->decl, stmt);
+
     assert(stmt->_body);
     irs->DBuilder.EmitBlockStart(stmt->_body->loc);
     stmt->_body->accept(this);
@@ -904,6 +909,12 @@ public:
                            stmt->loc.toChars());
     LOG_SCOPE;
     assert(!irs->dcomputetarget);
+
+    // -funwind-errors field guards destroy the fields instead.
+    if (isReplacedByFieldUnwindGuards(stmt)) {
+      stmt->_body->accept(this);
+      return;
+    }
 
     auto &PGO = irs->funcGen().pgo;
 

@@ -329,3 +329,9 @@ public:
     InterfaceDeclaration *isInterfaceDeclaration() override { return this; }
     void accept(Visitor *v) override { v->visit(this); }
 };
+
+#if IN_LLVM
+// Whether every cleanup runs when a Throwable unwinds through nothrow code: -funwind-errors is on,
+// -betterC is off and Throwable is declared.
+bool unwindsErrors();
+#endif

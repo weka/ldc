@@ -93,7 +93,8 @@ private:
 /// local variables with destructors, each of which might throw itself).
 class CleanupScope {
 public:
-  CleanupScope(llvm::BasicBlock *beginBlock, llvm::BasicBlock *endBlock);
+  CleanupScope(llvm::BasicBlock *beginBlock, llvm::BasicBlock *endBlock,
+               bool unwindOnly = false);
 
   llvm::BasicBlock *run(IRState &irs, llvm::BasicBlock *sourceBlock,
                         llvm::BasicBlock *continueWith);
@@ -110,8 +111,14 @@ public:
   llvm::BasicBlock *beginBlock() const { return blocks.front(); }
   llvm::BasicBlock *endBlock() const { return blocks.back(); }
 
+  // Whether only landing pads run this cleanup; normal exits skip it.
+  bool isUnwindOnly() const { return unwindOnly; }
+
 private:
   std::vector<llvm::BasicBlock *> blocks;
+
+  // Set for an -funwind-errors guard, which only landing pads run.
+  bool unwindOnly = false;
 
   /// The branch selector variable, or null if not created yet.
   llvm::AllocaInst *branchSelector = nullptr;
@@ -206,6 +213,11 @@ public:
   /// scope will branch to.
   void pushCleanup(llvm::BasicBlock *beginBlock, llvm::BasicBlock *endBlock);
 
+  // Registers a piece of cleanup code that only landing pads run (an
+  // -funwind-errors guard); normal exits and gotos skip it.
+  void pushUnwindOnlyCleanup(llvm::BasicBlock *beginBlock,
+                             llvm::BasicBlock *endBlock);
+
   /// Terminates the current basic block with a branch to the cleanups needed
   /// for leaving the current scope and continuing execution at the target
   /// scope stack level.
@@ -282,7 +294,7 @@ private:
   /// Internal version that allows specifying the scope at which to start
   /// emitting the cleanups.
   void runCleanups(CleanupCursor sourceScope, CleanupCursor targetScope,
-                   llvm::BasicBlock *continueWith);
+                   llvm::BasicBlock *continueWith, bool unwinding = false);
 
   /// Returns the stack slot that contains the exception object pointer while a
   /// landing pad is active, lazily creating it as needed.

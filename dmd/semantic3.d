@@ -1228,9 +1228,33 @@ else
                             }
 
                             if (sbody.blockExit(funcdecl, f.isnothrow ? global.errorSink : null) == BE.fallthru)
-                                sbody = new CompoundStatement(Loc.initial, sbody, s);
+                            {
+                                version (IN_LLVM)
+                                {
+                                    // With -funwind-errors, keep the try/finally: an Error can still
+                                    // unwind through sbody.
+                                    if (unwindsErrors())
+                                    {
+                                        auto tfs = new TryFinallyStatement(Loc.initial, sbody, s);
+                                        tfs.keptForUnwind = true;
+                                        sbody = tfs;
+                                    }
+                                    else
+                                        sbody = new CompoundStatement(Loc.initial, sbody, s);
+                                }
+                                else
+                                    sbody = new CompoundStatement(Loc.initial, sbody, s);
+                            }
                             else
                                 sbody = new TryFinallyStatement(Loc.initial, sbody, s);
+
+                            version (IN_LLVM)
+                            {
+                                // With -funwind-errors, record the first, innermost, parameter
+                                // cleanup: codegen guards a constructor's fields inside it.
+                                if (unwindsErrors() && !funcdecl.unwindParamCleanup)
+                                    funcdecl.unwindParamCleanup = sbody.isTryFinallyStatement();
+                            }
                         }
                     }
                 }
@@ -1523,6 +1547,8 @@ else
 
             auto catches = new Catches();
             auto ctch = new Catch(ctor.loc, getException(), id, handler);
+            version (IN_LLVM)
+                ctch.isCtorFieldCleanup = true;
             catches.push(ctch);
 
             ctor.fbody = new TryCatchStatement(ctor.loc, ctor.fbody, catches);

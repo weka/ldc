@@ -732,6 +732,16 @@ void toObNodes(ref ObNodes obnodes, Statement s)
 
         void visitTryFinally(TryFinallyStatement s)
         {
+            version (IN_LLVM)
+            {
+                // A try/finally kept by -funwind-errors flows as the sequence it stands for.
+                if (s.keptForUnwind)
+                {
+                    visit(s._body, stmtstate);
+                    visit(s.finalbody, stmtstate);
+                    return;
+                }
+            }
             /* Build this:
              *  1  goto     [2]
              *  2  try_     [3] [5] [7]
